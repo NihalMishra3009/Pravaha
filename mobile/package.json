@@ -51,9 +51,11 @@
   "scripts": {
     "start": "expo start",
     "android": "expo run:android",
-    "build:android": "android\\gradlew.bat -p android assembleRelease -PreactNativeArchitectures=arm64-v8a",
+    "build:contracts": "node ../packages/contracts/scripts/build.mjs",
+    "build:android": "npm run build:contracts && android\\gradlew.bat -p android assembleRelease -PreactNativeArchitectures=arm64-v8a",
     "ios": "expo run:ios",
     "web": "expo start --web",
+    "pretypecheck": "npm run build:contracts",
     "typecheck": "tsc --noEmit",
     "test": "node ../backend/node_modules/tsx/dist/cli.mjs --test src/__tests__/*.test.ts"
   },

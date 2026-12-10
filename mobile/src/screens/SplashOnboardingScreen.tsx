@@ -357,10 +357,17 @@ export const SplashOnboardingScreen: React.FC = () => {
               <Text
                 style={[styles.langNative, active && styles.langTextActive]}
                 numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.85}
               >
                 {item.nativeLabel}
               </Text>
-              <Text style={[styles.langSub, active && styles.langSubActive]} numberOfLines={1}>
+              <Text
+                style={[styles.langSub, active && styles.langSubActive]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.85}
+              >
                 {item.englishLabel}
               </Text>
             </Pressable>
@@ -416,7 +423,9 @@ export const SplashOnboardingScreen: React.FC = () => {
 
             <View style={styles.corridorPill}>
               <View style={styles.corridorDot} />
-              <Text style={styles.corridorPillText}>{formatLocaleNumber(508, language)} KM</Text>
+              <Text style={styles.corridorPillText} numberOfLines={1} allowFontScaling={false}>
+                {formatLocaleNumber(508, language)} KM
+              </Text>
             </View>
           </Animated.View>
 
@@ -670,6 +679,7 @@ const styles = StyleSheet.create({
   corridorPill: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexShrink: 0,
     gap: 6,
     backgroundColor: COLORS.surfaceTint,
     borderWidth: 1,
@@ -685,9 +695,11 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.primary,
   },
   corridorPillText: {
-    ...TYPOGRAPHY.captionMedium,
+    fontFamily: FONT_FAMILIES.bodyBold,
+    fontSize: 12,
+    lineHeight: 16,
+    letterSpacing: 0.2,
     color: COLORS.primary,
-    fontWeight: '700',
   },
   backPill: {
     flexDirection: 'row',
@@ -731,9 +743,11 @@ const styles = StyleSheet.create({
     gap: 3,
   },
   corridorCaption: {
-    ...TYPOGRAPHY.captionMedium,
+    fontFamily: FONT_FAMILIES.bodyBold,
+    fontSize: 12,
+    lineHeight: 16,
+    letterSpacing: 0.4,
     color: COLORS.primary,
-    fontWeight: '700',
   },
   heroTitle: {
     ...TYPOGRAPHY.pageHeading,
@@ -753,16 +767,18 @@ const styles = StyleSheet.create({
   },
   langRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: SPACING.sm,
   },
   langChip: {
-    flex: 1,
+    flexBasis: '47%',
+    flexGrow: 1,
     backgroundColor: COLORS.surfaceSecondary,
     borderRadius: RADII.md,
     borderWidth: 1,
     borderColor: COLORS.border,
     paddingVertical: SPACING.xs + 2,
-    paddingHorizontal: SPACING.xs,
+    paddingHorizontal: SPACING.md,
     alignItems: 'center',
     justifyContent: 'center',
     minHeight: 48,

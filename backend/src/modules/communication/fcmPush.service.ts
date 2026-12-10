@@ -148,7 +148,7 @@ export function buildSanitizedPushData(
 
 interface ActiveTokenRow {
   id: string;
-  token: string;
+  fcm_token: string;
   platform: string;
 }
 
@@ -165,12 +165,12 @@ export class FcmPushService {
     }
   ) {
     const token = payload.fcmToken.trim();
-    const res = await query<{ id: string; is_active: boolean; last_registered_at: string }>(
+    const res = await query<{ id: string; is_active: boolean; last_seen_at: string }>(
       `INSERT INTO device_push_tokens (
-         user_id, token, platform, device_model, os_version, app_version,
-         notifications_permission_granted, is_active, invalidated_at, invalidation_reason, last_registered_at, updated_at
+         user_id, fcm_token, platform, device_model, os_version, app_version,
+         notifications_permission_granted, is_active, invalidated_at, invalidation_reason, last_seen_at, updated_at
        ) VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, NULL, NULL, NOW(), NOW())
-       ON CONFLICT (token) DO UPDATE
+       ON CONFLICT (fcm_token) DO UPDATE
        SET user_id = EXCLUDED.user_id,
            platform = EXCLUDED.platform,
            device_model = COALESCE(EXCLUDED.device_model, device_push_tokens.device_model),
@@ -180,9 +180,9 @@ export class FcmPushService {
            is_active = TRUE,
            invalidated_at = NULL,
            invalidation_reason = NULL,
-           last_registered_at = NOW(),
+           last_seen_at = NOW(),
            updated_at = NOW()
-       RETURNING id, is_active, last_registered_at`,
+       RETURNING id, is_active, last_seen_at`,
       [
         userId,
         token,
@@ -218,7 +218,7 @@ export class FcmPushService {
                invalidated_at = NOW(),
                invalidation_reason = 'USER_LOGOUT',
                updated_at = NOW()
-           WHERE user_id = $1 AND token = $2 AND is_active = TRUE
+           WHERE user_id = $1 AND fcm_token = $2 AND is_active = TRUE
            RETURNING id`,
           [userId, cleaned]
         )
@@ -305,7 +305,7 @@ export class FcmPushService {
     const channelId = resolveAndroidChannelForEvent(notification.eventType, notification.priority);
 
     const tokenRes = await query<ActiveTokenRow>(
-      `SELECT id, token, platform
+      `SELECT id, fcm_token, platform
        FROM device_push_tokens
        WHERE user_id = $1
          AND is_active = TRUE
@@ -316,8 +316,8 @@ export class FcmPushService {
     if (tokenRes.rows.length === 0) {
       await query(
         `INSERT INTO push_delivery_logs (
-           notification_id, user_id, provider, channel_id, status, error_message
-         ) VALUES ($1, $2, 'FCM', $3, 'SKIPPED_NO_TOKENS', 'No active FCM-registered devices with notification permission granted')
+           notification_id, user_id, channel_id, status, error_message
+         ) VALUES ($1, $2, $3, 'SKIPPED_NO_TOKENS', 'No active FCM-registered devices with notification permission granted')
          ON CONFLICT (notification_id, status) WHERE device_token_id IS NULL DO NOTHING`,
         [notification.id, userId, channelId]
       ).catch(() => {});
@@ -333,8 +333,8 @@ export class FcmPushService {
       const reason = getFirebaseMessagingDiagnostics().reason || 'FCM server credentials missing';
       await query(
         `INSERT INTO push_delivery_logs (
-           notification_id, user_id, provider, channel_id, status, error_code, error_message
-         ) VALUES ($1, $2, 'FCM', $3, 'SKIPPED_NOT_CONFIGURED', 'MISSING_SERVICE_ACCOUNT', $4)
+           notification_id, user_id, channel_id, status, error_code, error_message
+         ) VALUES ($1, $2, $3, 'SKIPPED_UNCONFIGURED', 'MISSING_SERVICE_ACCOUNT', $4)
          ON CONFLICT (notification_id, status) WHERE device_token_id IS NULL DO NOTHING`,
         [notification.id, userId, channelId, reason.slice(0, 300)]
       ).catch(() => {});
@@ -346,7 +346,7 @@ export class FcmPushService {
           eventType: notification.eventType,
         })
       );
-      return { attempted: tokenRes.rows.length, sent: 0, status: 'SKIPPED_NOT_CONFIGURED', reason };
+      return { attempted: tokenRes.rows.length, sent: 0, status: 'SKIPPED_UNCONFIGURED', reason };
     }
 
     const data = buildSanitizedPushData(notification);
@@ -361,12 +361,12 @@ export class FcmPushService {
     let lastStatus = 'SENT';
 
     for (const device of tokenRes.rows) {
-      const suffix = maskTokenSuffix(device.token);
+      const suffix = maskTokenSuffix(device.fcm_token);
       // Idempotency claim: prevents duplicate push delivery for same (notification_id, device_token_id)
       const claim = await query<{ id: string }>(
         `INSERT INTO push_delivery_logs (
-           notification_id, user_id, device_token_id, provider, token_suffix, channel_id, status
-         ) VALUES ($1, $2, $3, 'FCM', $4, $5, 'FAILED')
+           notification_id, user_id, device_token_id, token_suffix, channel_id, status
+         ) VALUES ($1, $2, $3, $4, $5, 'FAILED')
          ON CONFLICT (notification_id, device_token_id)
          WHERE notification_id IS NOT NULL AND device_token_id IS NOT NULL
          DO NOTHING
@@ -381,7 +381,7 @@ export class FcmPushService {
 
       try {
         const res = await activeFcmAdapter.send({
-          token: device.token,
+          token: device.fcm_token,
           title: notification.title,
           body: notification.body,
           channelId,
@@ -399,7 +399,7 @@ export class FcmPushService {
         );
         await query(
           `UPDATE device_push_tokens
-           SET last_delivered_at = NOW(), last_error = NULL, updated_at = NOW()
+           SET last_seen_at = NOW(), updated_at = NOW()
            WHERE id = $1`,
           [device.id]
         ).catch(() => {});
