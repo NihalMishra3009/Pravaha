@@ -1,7 +1,6 @@
-import { Ionicons } from '@expo/vector-icons';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import {
-  DarkTheme,
+  DefaultTheme,
   NavigationContainer,
   useNavigation,
   useNavigationContainerRef,
@@ -10,8 +9,9 @@ import { createNativeStackNavigator, NativeStackNavigationProp } from '@react-na
 import * as Haptics from 'expo-haptics';
 import React, { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { View } from 'react-native';
+import { Alert, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AppIcon, AppIconName } from '../components/AppIcon';
 import { InAppAlertBanner } from '../components/InAppAlertBanner';
 import { useApp } from '../context/AppContext';
 import { BookingConfirmationScreen } from '../screens/BookingConfirmationScreen';
@@ -27,54 +27,72 @@ import { SplashOnboardingScreen } from '../screens/SplashOnboardingScreen';
 import { StationNavigationScreen } from '../screens/StationNavigationScreen';
 import { TrainDetailsScreen } from '../screens/TrainDetailsScreen';
 import { TrainSearchResultsScreen } from '../screens/TrainSearchResultsScreen';
-import { COLORS } from '../theme/tokens';
+import { COLORS, FONT_FAMILIES, RADII } from '../theme/tokens';
+import { logAuthStage } from '../services/authDiagnostics';
+import { resolvePushTapDestination } from '../services/notificationDeepLink';
 import { MainTabParamList, RootStackParamList } from './types';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 const Tab = createBottomTabNavigator<MainTabParamList>();
 
-const MahsrDarkTheme = {
-  ...DarkTheme,
+const PravahaLightTheme = {
+  ...DefaultTheme,
   colors: {
-    ...DarkTheme.colors,
-    background: COLORS.bg,
-    card: COLORS.bgSecondary,
+    ...DefaultTheme.colors,
+    background: COLORS.background,
+    card: COLORS.background,
     text: COLORS.textPrimary,
     border: COLORS.border,
-    primary: COLORS.accent,
+    primary: COLORS.primary,
   },
 };
 
 const MainTabsNavigator: React.FC = () => {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
-  const bottomPad = Math.max(insets.bottom, 8);
+  const bottomPad = Math.max(insets.bottom, 10);
 
   return (
     <Tab.Navigator
       screenOptions={({ route }) => ({
         headerShown: false,
         tabBarStyle: {
-          backgroundColor: COLORS.bgSecondary,
+          backgroundColor: COLORS.background,
           borderTopColor: COLORS.border,
-          height: 58 + bottomPad,
+          borderTopWidth: 1,
+          height: 62 + bottomPad,
           paddingBottom: bottomPad,
-          paddingTop: 6,
+          paddingTop: 8,
+          elevation: 8,
+          shadowColor: '#101035',
+          shadowOffset: { width: 0, height: -2 },
+          shadowOpacity: 0.05,
+          shadowRadius: 8,
         },
-        tabBarActiveTintColor: COLORS.accent,
-        tabBarInactiveTintColor: COLORS.textMuted,
+        tabBarActiveTintColor: COLORS.primary,
+        tabBarInactiveTintColor: COLORS.textSecondary,
         tabBarLabelStyle: {
+          fontFamily: FONT_FAMILIES.bodySemiBold,
           fontSize: 11,
-          fontWeight: '600',
+          marginTop: 2,
+        },
+        tabBarIconStyle: {
+          width: 56,
+          height: 32,
+          marginBottom: 2,
         },
         tabBarIcon: ({ color, size, focused }) => {
-          let iconName: keyof typeof Ionicons.glyphMap = 'home-outline';
-          if (route.name === 'HomeTab') iconName = focused ? 'compass' : 'compass-outline';
-          if (route.name === 'TicketsTab') iconName = focused ? 'ticket' : 'ticket-outline';
-          if (route.name === 'StationTab') iconName = focused ? 'map' : 'map-outline';
-          if (route.name === 'JourneyTab') iconName = focused ? 'flash' : 'flash-outline';
-          if (route.name === 'ProfileTab') iconName = focused ? 'person' : 'person-outline';
-          return <Ionicons name={iconName} size={size} color={color} />;
+          let iconName: AppIconName = 'compass';
+          if (route.name === 'HomeTab') iconName = 'compass';
+          if (route.name === 'TicketsTab') iconName = 'ticket';
+          if (route.name === 'StationTab') iconName = 'map';
+          if (route.name === 'JourneyTab') iconName = 'zap';
+          if (route.name === 'ProfileTab') iconName = 'user';
+          return (
+            <View style={[styles.tabIconPill, focused && styles.tabIconPillActive]}>
+              <AppIcon name={iconName} size={Math.min(size, 20)} color={color} />
+            </View>
+          );
         },
       })}
     >
@@ -87,14 +105,122 @@ const MainTabsNavigator: React.FC = () => {
   );
 };
 
-const BannerOverlay: React.FC = () => {
+const BannerOverlay: React.FC<{
+  navigationRef: ReturnType<typeof useNavigationContainerRef<RootStackParamList>>;
+}> = ({ navigationRef }) => {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  return <InAppAlertBanner onPress={() => navigation.navigate('NotificationCentre')} />;
+  return (
+    <InAppAlertBanner
+      onPress={() => {
+        if (!navigationRef.isReady()) return;
+        const current = navigationRef.getCurrentRoute()?.name;
+        if (current !== 'NotificationCentre') {
+          navigation.navigate('NotificationCentre');
+        }
+      }}
+    />
+  );
 };
 
-export const AppNavigator: React.FC = () => {
-  const { token, isHydrating, justBoardedBookingId, clearJustBoarded } = useApp();
+export const AppNavigator: React.FC<{ onReady?: () => void }> = ({ onReady }) => {
+  const { t } = useTranslation();
+  const {
+    token,
+    user,
+    isHydrating,
+    justBoardedBookingId,
+    clearJustBoarded,
+    pendingPushTap,
+    clearPendingPushTap,
+    bookings,
+    stations,
+    setSelectedBookingId,
+    markNotificationRead,
+  } = useApp();
   const navigationRef = useNavigationContainerRef<RootStackParamList>();
+
+  useEffect(() => {
+    if (token && user?.id && !isHydrating) {
+      logAuthStage('navigation_completed', user.isGuest ? 'guest' : 'session', {
+        screen: 'MainTabs',
+        isGuest: user.isGuest,
+      });
+    }
+  }, [token, user?.id, user?.isGuest, isHydrating]);
+
+  // Handle native Android push notification taps cleanly once authenticated & navigation ready
+  useEffect(() => {
+    if (!token || isHydrating || !pendingPushTap || !navigationRef.isReady()) return;
+
+    const tap = pendingPushTap;
+    clearPendingPushTap();
+    const target = resolvePushTapDestination(tap, { bookings, stations });
+    if (target.notificationId) {
+      void markNotificationRead(target.notificationId);
+    }
+
+    const currentRoute = navigationRef.getCurrentRoute();
+    const currentBookingParam =
+      currentRoute?.params &&
+      typeof currentRoute.params === 'object' &&
+      'bookingId' in currentRoute.params
+        ? String((currentRoute.params as { bookingId?: unknown }).bookingId ?? '')
+        : '';
+
+    switch (target.kind) {
+      case 'BOOKING_CONFIRMATION':
+        setSelectedBookingId(target.bookingId);
+        if (currentRoute?.name !== 'BookingConfirmation' || currentBookingParam !== target.bookingId) {
+          navigationRef.navigate('BookingConfirmation', { bookingId: target.bookingId });
+        }
+        break;
+      case 'PLATFORM_BOARDING':
+        setSelectedBookingId(target.bookingId);
+        if (currentRoute?.name !== 'PlatformBoarding' || currentBookingParam !== target.bookingId) {
+          navigationRef.navigate('PlatformBoarding', { bookingId: target.bookingId });
+        }
+        break;
+      case 'QR_TICKET':
+        setSelectedBookingId(target.bookingId);
+        if (currentRoute?.name !== 'QrTicket' || currentBookingParam !== target.bookingId) {
+          navigationRef.navigate('QrTicket', { bookingId: target.bookingId });
+        }
+        break;
+      case 'LIVE_JOURNEY':
+        if (target.bookingId) setSelectedBookingId(target.bookingId);
+        navigationRef.navigate('MainTabs', { screen: 'JourneyTab' });
+        break;
+      case 'STATION_NAV':
+        navigationRef.navigate('MainTabs', {
+          screen: 'StationTab',
+          params: target.stationCode ? { stationCode: target.stationCode } : undefined,
+        });
+        break;
+      case 'UNAVAILABLE':
+        Alert.alert(t('notifications.title'), t('notifications.destinationUnavailable'));
+        if (currentRoute?.name !== 'NotificationCentre') {
+          navigationRef.navigate('NotificationCentre');
+        }
+        break;
+      case 'NOTIFICATION_CENTRE':
+      default:
+        if (currentRoute?.name !== 'NotificationCentre') {
+          navigationRef.navigate('NotificationCentre');
+        }
+        break;
+    }
+  }, [
+    token,
+    isHydrating,
+    pendingPushTap,
+    clearPendingPushTap,
+    bookings,
+    stations,
+    setSelectedBookingId,
+    markNotificationRead,
+    navigationRef,
+    t,
+  ]);
 
   // Automatically activate Live Journey Mode when operator QR scan transitions passenger to ONBOARD
   useEffect(() => {
@@ -107,13 +233,13 @@ export const AppNavigator: React.FC = () => {
   }, [token, isHydrating, justBoardedBookingId, clearJustBoarded, navigationRef]);
 
   return (
-    <NavigationContainer ref={navigationRef} theme={MahsrDarkTheme}>
-      <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
+    <NavigationContainer ref={navigationRef} theme={PravahaLightTheme} onReady={onReady}>
+      <View style={{ flex: 1, backgroundColor: COLORS.background }}>
         <Stack.Navigator
           screenOptions={{
             headerShown: false,
             animation: 'slide_from_right',
-            contentStyle: { backgroundColor: COLORS.bg },
+            contentStyle: { backgroundColor: COLORS.background },
           }}
         >
           {!token || isHydrating ? (
@@ -135,8 +261,22 @@ export const AppNavigator: React.FC = () => {
             </>
           )}
         </Stack.Navigator>
-        {token ? <BannerOverlay /> : null}
+        {token ? <BannerOverlay navigationRef={navigationRef} /> : null}
       </View>
     </NavigationContainer>
   );
 };
+
+const styles = StyleSheet.create({
+  tabIconPill: {
+    minWidth: 52,
+    height: 30,
+    paddingHorizontal: 14,
+    borderRadius: RADII.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tabIconPillActive: {
+    backgroundColor: COLORS.surfaceTint,
+  },
+});

@@ -188,10 +188,12 @@ export interface OpsAnalyticsResponse {
 export interface UserSummaryDto {
   id: string;
   email: string | null;
+  emailVerified?: boolean;
   phone: string | null;
   phoneVerified?: boolean;
   fullName: string;
   isGuest?: boolean;
+  authProvider?: 'email' | 'google' | 'phone' | 'guest';
   role: UserRole;
   preferredLanguage: LanguageCode;
   notificationPrefs?: NotificationPrefs;

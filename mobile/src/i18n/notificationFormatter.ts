@@ -1,6 +1,7 @@
 import type { TFunction } from 'i18next';
 import { getStationLocalizedName } from '../constants/stations';
-import { AppNotification } from '../types/models';
+import { formatLocaleNumber, localizeDigits } from '../i18n/localeFormat';
+import { AppNotification, LanguageCode } from '../types/models';
 
 function str(val: unknown): string {
   return typeof val === 'string' ? val : val !== undefined && val !== null ? String(val) : '';
@@ -22,7 +23,8 @@ function num(val: unknown): number | undefined {
  */
 export function formatLocalizedNotification(
   n: AppNotification,
-  t: TFunction
+  t: TFunction,
+  lang: LanguageCode = 'en'
 ): { title: string; body: string } {
   const meta = (n.metadata || {}) as Record<string, unknown>;
 
@@ -37,16 +39,20 @@ export function formatLocalizedNotification(
   switch (n.eventType) {
     case 'BOOKING_CONFIRMED': {
       const ref = str(meta.bookingRef) || n.title.split('•')[1]?.trim() || '';
-      const train =
+      const rawTrain =
         str(meta.trainNumber) ||
         n.body.match(/Train\s+(\d+)/)?.[1] ||
         '';
-      const seats = Array.isArray(meta.seats)
+      const train = localizeDigits(rawTrain, lang);
+      const rawSeats = Array.isArray(meta.seats)
         ? meta.seats.join(', ')
         : n.body.match(/seats\s+\(([^)]+)\)/)?.[1] || '';
+      const seats = localizeDigits(rawSeats, lang);
       const routeMatch = n.body.match(/\(([A-Z]{3})\s*→\s*([A-Z]{3})\)/);
-      const origin = str(meta.originCode) || routeMatch?.[1] || '';
-      const dest = str(meta.destCode) || routeMatch?.[2] || '';
+      const originCode = str(meta.originCode) || routeMatch?.[1] || '';
+      const destCode = str(meta.destCode) || routeMatch?.[2] || '';
+      const origin = originCode ? getStationLocalizedName(t, originCode, originCode) : '';
+      const dest = destCode ? getStationLocalizedName(t, destCode, destCode) : '';
       if (ref && train) {
         return {
           title: t('notifications.templates.BOOKING_CONFIRMED.title', { ref }),
@@ -62,14 +68,16 @@ export function formatLocalizedNotification(
     }
 
     case 'BOARDING_STARTED': {
-      const train =
+      const rawTrain =
         str(meta.trainNumber) ||
         n.title.match(/Train\s+(\d+)/)?.[1] ||
         '';
-      const platform =
+      const train = localizeDigits(rawTrain, lang);
+      const rawPlatform =
         str(meta.platform) ||
         n.body.match(/Platform\s+(\d+)/)?.[1] ||
         '1';
+      const platform = formatLocaleNumber(rawPlatform, lang);
       const gate =
         str(meta.gate) ||
         n.body.match(/\(([^)]+)\)/)?.[1] ||
@@ -87,18 +95,20 @@ export function formatLocalizedNotification(
     }
 
     case 'PASSENGER_BOARDED': {
-      const train =
+      const rawTrain =
         str(meta.trainNumber) ||
         n.title.match(/Train\s+(\d+)/)?.[1] ||
         '';
+      const train = localizeDigits(rawTrain, lang);
       const gate =
         str(meta.gate) ||
         n.body.match(/Gate\s+([^\s]+)\s+verified/)?.[1] ||
         '';
-      const seats =
+      const rawSeats =
         str(meta.seatSummary) ||
         n.body.match(/\(([^)]+)\)/)?.[1] ||
         str(meta.bookingRef);
+      const seats = localizeDigits(rawSeats, lang);
       if (train && gate) {
         return {
           title: t('notifications.templates.PASSENGER_BOARDED.title', { train }),
@@ -112,18 +122,20 @@ export function formatLocalizedNotification(
     }
 
     case 'PLATFORM_CHANGED': {
-      const platform =
+      const rawPlatform =
         str(meta.newPlatform) ||
         n.title.match(/Platform\s+(\d+)/)?.[1] ||
         '1';
+      const platform = formatLocaleNumber(rawPlatform, lang);
       const gate =
         str(meta.newGate) ||
         n.body.match(/Gate\s+([^)]+)\)/)?.[1] ||
         '';
-      const train =
+      const rawTrain =
         str(meta.trainNumber) ||
         n.body.match(/Train\s+(\d+)/)?.[1] ||
         '';
+      const train = localizeDigits(rawTrain, lang);
       if (train) {
         return {
           title: t('notifications.templates.PLATFORM_CHANGED.title', { platform }),
@@ -138,14 +150,15 @@ export function formatLocalizedNotification(
     }
 
     case 'TRAIN_DELAYED': {
-      const mins =
+      const rawMins =
         num(meta.delayMinutes) ??
         num(n.title.match(/\+(\d+)\s*min/)?.[1]) ??
         0;
-      const train =
+      const rawTrain =
         str(meta.trainNumber) ||
         n.body.match(/Train\s+(\d+)/)?.[1] ||
         '';
+      const train = localizeDigits(rawTrain, lang);
       const trainName =
         str(meta.trainName) ||
         n.body.match(/Train\s+\d+\s+\(([^)]+)\)/)?.[1] ||
@@ -158,7 +171,8 @@ export function formatLocalizedNotification(
         rawReason === 'Signal clearance speed restriction'
           ? t('notifications.delayReasons.defaultReason')
           : rawReason;
-      if (train && mins > 0) {
+      if (train && rawMins > 0) {
+        const mins = formatLocaleNumber(rawMins, lang);
         return {
           title: t('notifications.templates.TRAIN_DELAYED.title', { mins }),
           body: t('notifications.templates.TRAIN_DELAYED.body', {
@@ -178,11 +192,12 @@ export function formatLocalizedNotification(
         str(meta.destName) ||
         n.title.replace(/^Approaching\s+/, '').trim();
       const dest = destCode ? getStationLocalizedName(t, destCode, rawDest) : rawDest;
-      const train =
+      const rawTrain =
         str(meta.trainNumber) ||
         n.body.match(/Train\s+(\d+)/)?.[1] ||
         '';
-      const mins = Math.max(
+      const train = localizeDigits(rawTrain, lang);
+      const rawMins = Math.max(
         1,
         Math.round(
           num(meta.etaDestinationMin) ??
@@ -191,6 +206,7 @@ export function formatLocalizedNotification(
         )
       );
       if (dest && train) {
+        const mins = formatLocaleNumber(rawMins, lang);
         return {
           title: t('notifications.templates.DESTINATION_APPROACHING.title', { dest }),
           body: t('notifications.templates.DESTINATION_APPROACHING.body', {
@@ -209,10 +225,11 @@ export function formatLocalizedNotification(
         str(meta.destName) ||
         n.title.replace(/^Arrived at\s+/, '').trim();
       const dest = destCode ? getStationLocalizedName(t, destCode, rawDest) : rawDest;
-      const train =
+      const rawTrain =
         str(meta.trainNumber) ||
         n.body.match(/Train\s+(\d+)/)?.[1] ||
         '';
+      const train = localizeDigits(rawTrain, lang);
       if (dest && train) {
         return {
           title: t('notifications.templates.JOURNEY_COMPLETED.title', { dest }),

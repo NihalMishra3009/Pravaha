@@ -9,20 +9,23 @@ import {
 } from 'react-native';
 import Animated, {
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
-  withSpring,
+  withTiming,
 } from 'react-native-reanimated';
-import { COLORS, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { COLORS, MOTION, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
 
 interface AppButtonProps {
   title: string;
   onPress: () => void;
-  variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
+  variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'text';
   loading?: boolean;
   disabled?: boolean;
   icon?: React.ReactNode;
   style?: ViewStyle;
   compact?: boolean;
+  pill?: boolean;
+  accessibilityLabel?: string;
 }
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
@@ -36,21 +39,32 @@ export const AppButton: React.FC<AppButtonProps> = ({
   icon,
   style,
   compact = false,
+  pill = false,
+  accessibilityLabel,
 }) => {
+  const reducedMotion = useReducedMotion();
   const scale = useSharedValue(1);
+  const pressedOpacity = useSharedValue(1);
   const isDisabled = disabled || loading;
 
   const animStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: scale.value }],
+    transform: [{ scale: reducedMotion ? 1 : scale.value }],
+    opacity: isDisabled ? 0.48 : pressedOpacity.value,
   }));
 
   const handlePressIn = () => {
     if (isDisabled) return;
-    scale.value = withSpring(0.97, { damping: 16, stiffness: 280 });
+    pressedOpacity.value = withTiming(0.86, { duration: MOTION.fast });
+    if (!reducedMotion) {
+      scale.value = withTiming(0.98, { duration: MOTION.fast });
+    }
   };
 
   const handlePressOut = () => {
-    scale.value = withSpring(1, { damping: 16, stiffness: 280 });
+    pressedOpacity.value = withTiming(1, { duration: MOTION.fast });
+    if (!reducedMotion) {
+      scale.value = withTiming(1, { duration: MOTION.fast });
+    }
   };
 
   const handlePress = () => {
@@ -66,6 +80,8 @@ export const AppButton: React.FC<AppButtonProps> = ({
       ? styles.secondaryBg
       : variant === 'danger'
       ? styles.dangerBg
+      : variant === 'text'
+      ? styles.textBg
       : styles.ghostBg;
 
   const textStyle =
@@ -73,7 +89,7 @@ export const AppButton: React.FC<AppButtonProps> = ({
       ? styles.primaryText
       : variant === 'danger'
       ? styles.dangerText
-      : styles.secondaryText;
+      : styles.indigoText;
 
   return (
     <AnimatedPressable
@@ -81,11 +97,14 @@ export const AppButton: React.FC<AppButtonProps> = ({
       onPressIn={handlePressIn}
       onPressOut={handlePressOut}
       disabled={isDisabled}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? title}
+      accessibilityState={{ disabled: isDisabled, busy: loading }}
       style={[
         styles.base,
         compact ? styles.compact : styles.regular,
+        pill ? styles.pill : undefined,
         bgStyle,
-        isDisabled && styles.disabled,
         animStyle,
         style,
       ]}
@@ -93,12 +112,25 @@ export const AppButton: React.FC<AppButtonProps> = ({
       {loading ? (
         <ActivityIndicator
           size="small"
-          color={variant === 'primary' ? COLORS.bg : COLORS.accent}
+          color={
+            variant === 'primary'
+              ? COLORS.white
+              : variant === 'danger'
+              ? COLORS.error
+              : COLORS.primary
+          }
         />
       ) : (
         <>
           {icon}
-          <Text style={[styles.label, textStyle]}>{title}</Text>
+          <Text
+            style={[styles.label, compact && styles.labelCompact, textStyle]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.84}
+          >
+            {title}
+          </Text>
         </>
       )}
     </AnimatedPressable>
@@ -119,40 +151,71 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.md,
   },
   compact: {
-    minHeight: 38,
+    minHeight: 44,
     paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.sm,
   },
+  pill: {
+    borderRadius: RADII.pill,
+  },
   primaryBg: {
-    backgroundColor: COLORS.accent,
+    backgroundColor: COLORS.primary,
+  },
+  primaryBgPressed: {
+    backgroundColor: COLORS.primaryHover,
   },
   secondaryBg: {
-    backgroundColor: COLORS.elevated,
+    backgroundColor: COLORS.background,
+    borderWidth: 1.5,
+    borderColor: COLORS.primary,
+  },
+  secondaryBgPressed: {
+    backgroundColor: COLORS.surfaceTint,
+    borderWidth: 1.5,
+    borderColor: COLORS.primaryHover,
+  },
+  ghostBg: {
+    backgroundColor: COLORS.surfaceSecondary,
     borderWidth: 1,
     borderColor: COLORS.border,
   },
-  ghostBg: {
-    backgroundColor: 'transparent',
+  ghostBgPressed: {
+    backgroundColor: COLORS.surfaceTint,
     borderWidth: 1,
-    borderColor: COLORS.accentBorder,
+    borderColor: COLORS.primary,
+  },
+  textBg: {
+    backgroundColor: 'transparent',
+    paddingHorizontal: SPACING.sm,
+  },
+  textBgPressed: {
+    backgroundColor: COLORS.surfaceTint,
+    paddingHorizontal: SPACING.sm,
   },
   dangerBg: {
-    backgroundColor: COLORS.errorMuted,
+    backgroundColor: COLORS.errorBackground,
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+  },
+  dangerBgPressed: {
+    backgroundColor: '#FECACA',
     borderWidth: 1,
     borderColor: COLORS.error,
   },
   disabled: {
-    opacity: 0.45,
+    opacity: 0.48,
   },
   label: {
-    ...TYPOGRAPHY.h3,
+    ...TYPOGRAPHY.button,
+  },
+  labelCompact: {
+    fontSize: 14,
   },
   primaryText: {
-    color: COLORS.bg,
-    fontWeight: '700',
+    color: COLORS.white,
   },
-  secondaryText: {
-    color: COLORS.textPrimary,
+  indigoText: {
+    color: COLORS.primary,
   },
   dangerText: {
     color: COLORS.error,

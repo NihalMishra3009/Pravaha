@@ -28,13 +28,45 @@ export const env = {
     process.env.FIREBASE_SERVICE_ACCOUNT_PATH ||
     process.env.GOOGLE_APPLICATION_CREDENTIALS ||
     '',
+  emailProvider: (process.env.EMAIL_PROVIDER || '').trim().toLowerCase(),
+  resendApiKey: (process.env.RESEND_API_KEY || '').trim(),
+  brevoApiKey: (process.env.BREVO_API_KEY || '').trim(),
+  smtpHost: (process.env.SMTP_HOST || '').trim(),
+  smtpPort: parseInt(process.env.SMTP_PORT || '587', 10),
+  smtpSecure: process.env.SMTP_SECURE === 'true',
+  smtpUser: (process.env.SMTP_USER || '').trim(),
+  smtpPass: process.env.SMTP_PASS || '',
+  emailFrom: (process.env.EMAIL_FROM || '').trim(),
+  emailFromName: (process.env.EMAIL_FROM_NAME || 'PRAVAHA').trim(),
+  googleClientIds: (
+    process.env.GOOGLE_CLIENT_IDS ||
+    process.env.GOOGLE_WEB_CLIENT_ID ||
+    ''
+  )
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+  clerkPublishableKey: (process.env.CLERK_PUBLISHABLE_KEY || '').trim(),
+  clerkSecretKey: (process.env.CLERK_SECRET_KEY || '').trim(),
+  clerkJwtKey: (process.env.CLERK_JWT_KEY || '').trim(),
+  clerkIssuer: (process.env.CLERK_ISSUER || '').trim(),
+  clerkAudience: (process.env.CLERK_JWT_AUDIENCE || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+  clerkAuthorizedParties: (process.env.CLERK_AUTHORIZED_PARTIES || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
 };
 
 /**
  * Prevents production startup when cryptographic signing secrets are missing,
  * left at development defaults, or shorter than 32 characters.
  */
-export function assertSecureProductionConfig(config = env): void {
+export function assertSecureProductionConfig(
+  config: Partial<typeof env> & { nodeEnv: string; jwtSecret: string; qrSigningSecret: string } = env
+): void {
   if (config.nodeEnv !== 'production') return;
 
   const issues: string[] = [];

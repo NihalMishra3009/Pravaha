@@ -1,8 +1,9 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { App, cert, getApps, initializeApp, ServiceAccount } from 'firebase-admin/app';
-import { Auth, DecodedIdToken, getAuth } from 'firebase-admin/auth';
+import { DecodedIdToken } from 'firebase-admin/auth';
 import { env } from '../../config/env';
+import {
+  FirebaseAdminConfigError,
+  getFirebaseAdminRuntime,
+} from '../../config/firebaseAdmin';
 
 export interface VerifiedFirebasePhone {
   uid: string;
@@ -22,94 +23,20 @@ export class FirebaseVerificationError extends Error {
   }
 }
 
-interface FirebaseRuntime {
-  app: App;
-  auth: Auth;
-  projectId: string;
-  revocationCheckEnabled: boolean;
-}
-
-let cachedRuntime: FirebaseRuntime | null = null;
-
-function resolveServiceAccount(): ServiceAccount | null {
-  if (env.firebaseServiceAccountJson.trim()) {
-    try {
-      return JSON.parse(env.firebaseServiceAccountJson) as ServiceAccount;
-    } catch {
-      throw new FirebaseVerificationError(
-        'Invalid FIREBASE_SERVICE_ACCOUNT_JSON configuration on server.',
-        500,
-        'FIREBASE_ADMIN_CONFIG_ERROR'
-      );
+function getFirebaseRuntime() {
+  try {
+    const runtime = getFirebaseAdminRuntime();
+    return {
+      auth: runtime.auth,
+      projectId: runtime.projectId,
+      revocationCheckEnabled: runtime.hasServiceAccountCredentials,
+    };
+  } catch (err) {
+    if (err instanceof FirebaseAdminConfigError) {
+      throw new FirebaseVerificationError(err.message, err.status, err.code);
     }
+    throw err;
   }
-
-  const configuredPath = env.firebaseServiceAccountPath.trim();
-  if (configuredPath) {
-    const resolvedPath = path.isAbsolute(configuredPath)
-      ? configuredPath
-      : path.resolve(__dirname, '../../..', configuredPath);
-    if (!fs.existsSync(resolvedPath)) {
-      throw new FirebaseVerificationError(
-        'Configured Firebase service account file was not found on server.',
-        500,
-        'FIREBASE_ADMIN_CONFIG_ERROR'
-      );
-    }
-    try {
-      const raw = fs.readFileSync(resolvedPath, 'utf8');
-      return JSON.parse(raw) as ServiceAccount;
-    } catch {
-      throw new FirebaseVerificationError(
-        'Failed to parse configured Firebase service account file on server.',
-        500,
-        'FIREBASE_ADMIN_CONFIG_ERROR'
-      );
-    }
-  }
-
-  return null;
-}
-
-function getFirebaseRuntime(): FirebaseRuntime {
-  if (cachedRuntime) {
-    return cachedRuntime;
-  }
-
-  const projectId = env.firebaseProjectId.trim();
-  if (!projectId) {
-    throw new FirebaseVerificationError(
-      'Firebase project ID is not configured on the server.',
-      503,
-      'FIREBASE_NOT_CONFIGURED'
-    );
-  }
-
-  const serviceAccount = resolveServiceAccount();
-  const appName = 'mahsr-connect-firebase-auth';
-  const existing = getApps().find((a) => a.name === appName);
-
-  const app =
-    existing ??
-    initializeApp(
-      serviceAccount
-        ? {
-            credential: cert(serviceAccount),
-            projectId: serviceAccount.projectId || projectId,
-          }
-        : {
-            projectId,
-          },
-      appName
-    );
-
-  cachedRuntime = {
-    app,
-    auth: getAuth(app),
-    projectId: serviceAccount?.projectId || projectId,
-    revocationCheckEnabled: Boolean(serviceAccount),
-  };
-  return cachedRuntime;
 }
 
 /** Reports Firebase phone verification configuration status without failing on unconfigured env. */

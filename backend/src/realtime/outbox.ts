@@ -33,6 +33,17 @@ interface OutboxRow {
 
 export const OUTBOX_NOTIFY_CHANNEL = 'domain_outbox_channel';
 
+export type PostCommitBroadcastObserver = (item: {
+  rooms: string[];
+  envelope: Record<string, unknown> & { eventType: string };
+}) => void | Promise<void>;
+
+const postCommitObservers = new Set<PostCommitBroadcastObserver>();
+
+export function registerPostCommitBroadcastObserver(observer: PostCommitBroadcastObserver): void {
+  postCommitObservers.add(observer);
+}
+
 /** Computes bounded exponential backoff delay in milliseconds (1s, 2s, 4s, ..., capped at 60s). */
 export function computeOutboxBackoffMs(attemptsAfterFailure: number): number {
   const exp = Math.max(0, attemptsAfterFailure - 1);
@@ -264,6 +275,13 @@ export class OutboxDispatcher {
 
     for (const item of postCommitBroadcasts) {
       emitOutboxEnvelope(item.rooms, item.envelope);
+      for (const observer of postCommitObservers) {
+        try {
+          await observer(item);
+        } catch (err) {
+          console.warn('[Outbox] Post-commit observer error:', (err as Error).message);
+        }
+      }
     }
 
     return processedCount;

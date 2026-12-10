@@ -1,3 +1,5 @@
+import type { TFunction } from 'i18next';
+import { formatLocaleTime } from '../i18n/localeFormat';
 import type {
   JourneyOrchestrationSnapshot,
   JourneyRecoveryOfferDto,
@@ -599,4 +601,25 @@ export function evaluateDataFreshness(
     ageSeconds,
     statusLabel: isStale ? `Delayed sync — last live ${timeText}` : `Live synced ${timeText}`,
   };
+}
+
+export function formatDataFreshnessLabel(
+  lastSyncedAt: string | null,
+  isConnected: boolean,
+  lang: LanguageCode,
+  t: TFunction,
+  nowMs = Date.now(),
+  staleThresholdMs = DEFAULT_STALE_THRESHOLD_MS
+): string {
+  const base = evaluateDataFreshness(lastSyncedAt, isConnected, nowMs, staleThresholdMs);
+  if (!lastSyncedAt) {
+    return isConnected ? t('freshness.syncing') : t('freshness.offlineNoCache');
+  }
+  const timeText = formatLocaleTime(lastSyncedAt, lang);
+  if (!isConnected) {
+    return t('freshness.offlineCachedAt', { time: timeText });
+  }
+  return base.isStale
+    ? t('freshness.delayedSync', { time: timeText })
+    : t('freshness.liveSynced', { time: timeText });
 }

@@ -1,14 +1,19 @@
 import type { SimulationClockDto } from '@pravaha/contracts';
-import type { SimulationStateSnapshot } from '../types/models';
+import { formatLocaleNumber } from '../i18n/localeFormat';
+import type { LanguageCode, SimulationStateSnapshot } from '../types/models';
 
-export function formatClockIst(simMinutesSinceMidnight?: number | null): string {
+export function formatClockIst(
+  simMinutesSinceMidnight?: number | null,
+  lang: LanguageCode = 'en',
+  tzLabel = 'IST'
+): string {
   if (simMinutesSinceMidnight === null || simMinutesSinceMidnight === undefined) {
-    return '--:-- IST';
+    return `--:-- ${tzLabel}`;
   }
   const clamped = Math.max(0, Math.min(1439, Math.floor(simMinutesSinceMidnight)));
-  const hh = String(Math.floor(clamped / 60)).padStart(2, '0');
-  const mm = String(clamped % 60).padStart(2, '0');
-  return `${hh}:${mm} IST`;
+  const hh = formatLocaleNumber(Math.floor(clamped / 60), lang, { minimumIntegerDigits: 2 });
+  const mm = formatLocaleNumber(clamped % 60, lang, { minimumIntegerDigits: 2 });
+  return `${hh}:${mm} ${tzLabel}`;
 }
 
 /**

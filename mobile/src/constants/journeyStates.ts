@@ -21,44 +21,44 @@ export const JOURNEY_STATE_META: Record<
 > = {
   BOOKED: {
     label: 'Confirmed',
-    color: COLORS.accent,
-    bg: COLORS.accentMuted,
+    color: COLORS.primary,
+    bg: COLORS.surfaceTint,
     description: 'Ticket issued. Proceed to your origin station before departure.',
   },
   AT_STATION: {
     label: 'At Station',
     color: COLORS.info,
-    bg: COLORS.infoMuted,
+    bg: COLORS.infoBackground,
     description: 'Navigate through Security and Concourse to your assigned Platform.',
   },
   BOARDING: {
     label: 'Boarding Open',
     color: COLORS.warning,
-    bg: COLORS.warningMuted,
+    bg: COLORS.warningBackground,
     description: 'Platform gate is open. Scan your QR ticket to board.',
   },
   ONBOARD: {
     label: 'Onboard • Live',
-    color: COLORS.accent,
-    bg: COLORS.accentMuted,
+    color: COLORS.success,
+    bg: COLORS.successBackground,
     description: 'Live journey mode active. Tracking real-time corridor progress.',
   },
   ARRIVING: {
     label: 'Arriving Soon',
     color: COLORS.warning,
-    bg: COLORS.warningMuted,
+    bg: COLORS.warningBackground,
     description: 'Approaching destination station. Prepare your luggage.',
   },
   COMPLETED: {
     label: 'Completed',
     color: COLORS.success,
-    bg: COLORS.successMuted,
+    bg: COLORS.successBackground,
     description: 'Journey completed safely.',
   },
   CANCELLED: {
     label: 'Cancelled',
     color: COLORS.error,
-    bg: COLORS.errorMuted,
+    bg: COLORS.errorBackground,
     description: 'This booking has been cancelled.',
   },
 };

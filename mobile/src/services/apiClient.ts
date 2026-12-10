@@ -30,25 +30,37 @@ export class ApiError extends Error {
   public readonly status: number;
   public readonly code?: string;
   public readonly retryAfterSeconds?: number;
+  public readonly remainingAttempts?: number;
   constructor(
     message: string,
     status: number,
     code?: string,
-    retryAfterSeconds?: number
+    retryAfterSeconds?: number,
+    remainingAttempts?: number
   ) {
     super(message);
     this.status = status;
     this.code = code;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.remainingAttempts = remainingAttempts;
   }
 }
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 10000;
+
+export type TokenProvider = (forceRefresh?: boolean) => Promise<string | null>;
+
 class MahsrApiClient {
   private token: string | null = null;
+  private tokenProvider: TokenProvider | null = null;
   private onUnauthorized: (() => void) | null = null;
 
   setToken(token: string | null) {
     this.token = token;
+  }
+
+  setTokenProvider(provider: TokenProvider | null) {
+    this.tokenProvider = provider;
   }
 
   setUnauthorizedHandler(handler: (() => void) | null) {
@@ -57,22 +69,73 @@ class MahsrApiClient {
 
   private async request<T>(
     path: string,
-    options: RequestInit = {}
+    options: RequestInit & { timeoutMs?: number } = {},
+    retriedWithFreshToken = false
   ): Promise<T> {
+    const { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, signal: externalSignal, ...fetchOptions } =
+      options;
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      ...(options.headers as Record<string, string> | undefined),
+      ...(fetchOptions.headers as Record<string, string> | undefined),
     };
 
-    const hadToken = Boolean(this.token);
-    if (this.token) {
-      headers.Authorization = `Bearer ${this.token}`;
+    let effectiveToken = this.token;
+    if (this.tokenProvider) {
+      try {
+        const dynamicToken = await this.tokenProvider(retriedWithFreshToken);
+        if (dynamicToken) {
+          effectiveToken = dynamicToken;
+        }
+      } catch {
+        // Offline or transient refresh issue: retain cached token without forcing logout
+      }
     }
 
-    const res = await fetch(`${API_BASE_URL}${path}`, {
-      ...options,
-      headers,
-    });
+    const hadToken = Boolean(effectiveToken);
+    if (effectiveToken) {
+      headers.Authorization = `Bearer ${effectiveToken}`;
+    }
+
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let didTimeout = false;
+    const onExternalAbort = () => controller?.abort();
+    if (externalSignal && controller) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort);
+      }
+    }
+    const timer =
+      controller && timeoutMs > 0
+        ? setTimeout(() => {
+            didTimeout = true;
+            controller.abort();
+          }, timeoutMs)
+        : null;
+
+    let res: Response;
+    try {
+      res = await fetch(`${API_BASE_URL}${path}`, {
+        ...fetchOptions,
+        headers,
+        signal: controller ? controller.signal : externalSignal,
+      });
+    } catch (err) {
+      if (didTimeout) {
+        throw new ApiError(
+          'Request timed out. Server unreachable.',
+          408,
+          'REQUEST_TIMEOUT'
+        );
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (externalSignal && controller) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+    }
 
     const text = await res.text();
     let json: Record<string, unknown> = {};
@@ -83,6 +146,23 @@ class MahsrApiClient {
     }
 
     if (!res.ok) {
+      // If a Clerk session token expired in transit, refresh once before invalidating session
+      if (
+        res.status === 401 &&
+        !retriedWithFreshToken &&
+        this.tokenProvider &&
+        shouldTriggerUnauthorizedLogout({ status: res.status, hadToken, path })
+      ) {
+        try {
+          const refreshedToken = await this.tokenProvider(true);
+          if (refreshedToken && refreshedToken !== effectiveToken) {
+            return this.request<T>(path, options, true);
+          }
+        } catch {
+          // Fall through to unauthorized handling only if refresh also failed cleanly
+        }
+      }
+
       if (
         shouldTriggerUnauthorizedLogout({ status: res.status, hadToken, path }) &&
         this.onUnauthorized
@@ -93,7 +173,8 @@ class MahsrApiClient {
         (json.error as string) || `Request failed (${res.status})`,
         res.status,
         typeof json.code === 'string' ? json.code : undefined,
-        typeof json.retryAfterSeconds === 'number' ? json.retryAfterSeconds : undefined
+        typeof json.retryAfterSeconds === 'number' ? json.retryAfterSeconds : undefined,
+        typeof json.remainingAttempts === 'number' ? json.remainingAttempts : undefined
       );
     }
 
@@ -171,8 +252,53 @@ class MahsrApiClient {
     );
   }
 
-  getMe() {
-    return this.request<{ user: UserProfile }>('/api/auth/me');
+  getEmailOtpStatus() {
+    return this.request<{ emailConfigured: boolean; provider: string }>(
+      '/api/auth/email-otp/status'
+    );
+  }
+
+  requestEmailOtp(email: string) {
+    return this.request<{
+      sent: boolean;
+      expiresInSeconds: number;
+      resendCooldownSeconds: number;
+    }>('/api/auth/email-otp/request', {
+      method: 'POST',
+      timeoutMs: 15000,
+      body: JSON.stringify({ email }),
+    });
+  }
+
+  verifyEmailOtp(payload: {
+    email: string;
+    otp: string;
+    fullName?: string;
+    preferredLanguage?: LanguageCode;
+  }) {
+    return this.request<{ token: string; user: UserProfile }>('/api/auth/email-otp/verify', {
+      method: 'POST',
+      timeoutMs: 15000,
+      body: JSON.stringify(payload),
+    });
+  }
+
+  authenticateWithGoogle(payload: {
+    idToken: string;
+    preferredLanguage?: LanguageCode;
+  }) {
+    return this.request<{ token: string; user: UserProfile; authProvider: 'google' }>(
+      '/api/auth/google',
+      {
+        method: 'POST',
+        timeoutMs: 15000,
+        body: JSON.stringify(payload),
+      }
+    );
+  }
+
+  getMe(timeoutMs?: number) {
+    return this.request<{ user: UserProfile }>('/api/auth/me', { timeoutMs });
   }
 
   updatePreferences(payload: {
@@ -190,8 +316,8 @@ class MahsrApiClient {
   }
 
   // Stations
-  getStations() {
-    return this.request<{ stations: Station[] }>('/api/stations');
+  getStations(timeoutMs?: number) {
+    return this.request<{ stations: Station[] }>('/api/stations', { timeoutMs });
   }
 
   getStation(code: string) {
@@ -479,6 +605,63 @@ class MahsrApiClient {
   markAllNotificationsRead() {
     return this.request<{ success: boolean }>('/api/notifications/read-all', {
       method: 'POST',
+    });
+  }
+
+  getPushStatus() {
+    return this.request<{
+      fcmConfigured: boolean;
+      projectId: string;
+      reason: string | null;
+      activeDeviceCount: number;
+      permissionDeniedDeviceCount: number;
+      scheduledPendingCount: number;
+      recentDeliveries: Array<{
+        status: string;
+        channelId: string;
+        errorCode: string | null;
+        createdAt: string;
+      }>;
+    }>('/api/notifications/push-status');
+  }
+
+  registerPushDevice(payload: {
+    fcmToken: string;
+    platform: 'android' | 'ios' | 'web';
+    appVersion?: string;
+    deviceModel?: string;
+    osVersion?: string;
+    notificationsPermissionGranted?: boolean;
+  }) {
+    return this.request<{
+      registered: boolean;
+      deviceId: string;
+      tokenSuffix: string;
+    }>('/api/notifications/devices/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  unregisterPushDevice(fcmToken?: string) {
+    return this.request<{ deactivatedCount: number }>('/api/notifications/devices/unregister', {
+      method: 'POST',
+      body: JSON.stringify(fcmToken ? { fcmToken } : {}),
+    });
+  }
+
+  triggerTestPush() {
+    return this.request<{
+      notificationId: string | null;
+      pushStatus: {
+        fcmConfigured: boolean;
+        projectId: string;
+        reason: string | null;
+        activeDeviceCount: number;
+      };
+    }>('/api/notifications/test-push', {
+      method: 'POST',
+      body: JSON.stringify({}),
     });
   }
 

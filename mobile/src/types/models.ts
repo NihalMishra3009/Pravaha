@@ -19,10 +19,12 @@ export type {
 export interface UserProfile {
   id: string;
   email: string | null;
+  emailVerified?: boolean;
   phone: string | null;
   phoneVerified?: boolean;
   fullName: string;
   isGuest: boolean;
+  authProvider?: 'email' | 'google' | 'phone' | 'guest';
   role: 'PASSENGER' | 'OPERATIONS_ADMIN';
   preferredLanguage: LanguageCode;
   notificationPrefs: NotificationPrefs;

@@ -8,6 +8,19 @@ export {
   type VerifiedFirebasePhone,
 } from './firebaseAuth';
 export {
+  getConfiguredEmailProvider,
+  isEmailProviderConfigured,
+  sendOtpEmail,
+  EmailNotConfiguredError,
+  type EmailProviderName,
+} from './emailProvider';
+export {
+  getGoogleAuthStatus,
+  GoogleVerificationError,
+  verifyGoogleIdToken,
+  type VerifiedGoogleIdentity,
+} from './googleAuth';
+export {
   getConfiguredSmsProvider,
   isSmsProviderConfigured,
   sendOtpSms,

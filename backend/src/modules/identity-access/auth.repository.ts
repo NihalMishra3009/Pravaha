@@ -19,7 +19,7 @@ export interface OtpChallengeRecord {
 }
 
 const USER_PUBLIC_COLUMNS =
-  'id, email, phone, phone_verified, full_name, is_guest, role, preferred_language, notification_prefs, accessibility_prefs, created_at';
+  'id, email, email_verified, phone, phone_verified, full_name, is_guest, auth_provider, role, preferred_language, notification_prefs, accessibility_prefs, created_at';
 
 /** Persistence adapter for user accounts and SMS OTP challenge rows. */
 export class AuthRepository {
@@ -92,10 +92,82 @@ export class AuthRepository {
 
   async createGuestPassenger(fullName: string, preferredLanguage: string) {
     const res = await query(
-      `INSERT INTO users (full_name, is_guest, role, preferred_language)
-       VALUES ($1, TRUE, 'PASSENGER', $2)
+      `INSERT INTO users (full_name, is_guest, auth_provider, role, preferred_language)
+       VALUES ($1, TRUE, 'guest', 'PASSENGER', $2)
        RETURNING ${USER_PUBLIC_COLUMNS}`,
       [fullName, preferredLanguage]
+    );
+    return res.rows[0];
+  }
+
+  async findNonGuestByEmail(email: string) {
+    const res = await query(
+      `SELECT ${USER_PUBLIC_COLUMNS}
+       FROM users
+       WHERE is_guest = FALSE AND LOWER(email) = LOWER($1)
+       LIMIT 1`,
+      [email]
+    );
+    return res.rows[0] ?? null;
+  }
+
+  async markEmailVerified(userId: string, email: string) {
+    const res = await query(
+      `UPDATE users
+       SET email = COALESCE(email, $2), email_verified = TRUE, updated_at = NOW()
+       WHERE id = $1
+       RETURNING ${USER_PUBLIC_COLUMNS}`,
+      [userId, email]
+    );
+    return res.rows[0];
+  }
+
+  async createEmailOtpPassenger(email: string, fullName: string, preferredLanguage: string) {
+    const res = await query(
+      `INSERT INTO users (email, email_verified, full_name, is_guest, auth_provider, role, preferred_language)
+       VALUES ($1, TRUE, $2, FALSE, 'email', 'PASSENGER', $3)
+       RETURNING ${USER_PUBLIC_COLUMNS}`,
+      [email, fullName, preferredLanguage]
+    );
+    return res.rows[0];
+  }
+
+  async findNonGuestByGoogleSub(googleSub: string) {
+    const res = await query(
+      `SELECT ${USER_PUBLIC_COLUMNS}
+       FROM users
+       WHERE is_guest = FALSE AND google_sub = $1
+       LIMIT 1`,
+      [googleSub]
+    );
+    return res.rows[0] ?? null;
+  }
+
+  async linkGoogleSubAndVerifyEmail(userId: string, googleSub: string, email: string) {
+    const res = await query(
+      `UPDATE users
+       SET google_sub = $2,
+           email = COALESCE(email, $3),
+           email_verified = TRUE,
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING ${USER_PUBLIC_COLUMNS}`,
+      [userId, googleSub, email]
+    );
+    return res.rows[0];
+  }
+
+  async createGooglePassenger(params: {
+    email: string;
+    googleSub: string;
+    fullName: string;
+    preferredLanguage: string;
+  }) {
+    const res = await query(
+      `INSERT INTO users (email, email_verified, google_sub, full_name, is_guest, auth_provider, role, preferred_language)
+       VALUES ($1, TRUE, $2, $3, FALSE, 'google', 'PASSENGER', $4)
+       RETURNING ${USER_PUBLIC_COLUMNS}`,
+      [params.email, params.googleSub, params.fullName, params.preferredLanguage]
     );
     return res.rows[0];
   }
@@ -212,6 +284,77 @@ export class AuthRepository {
 
   async consumeOtpChallenge(id: string): Promise<void> {
     await query('UPDATE otp_challenges SET consumed_at = NOW() WHERE id = $1', [id]);
+  }
+
+  async findLatestActiveEmailOtpCreatedAt(email: string): Promise<Date | null> {
+    const res = await query<{ created_at: Date }>(
+      `SELECT created_at
+       FROM email_otp_challenges
+       WHERE email = $1 AND consumed_at IS NULL
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [email]
+    );
+    return res.rows[0]?.created_at ?? null;
+  }
+
+  async countRecentEmailOtpRequests(email: string, windowMinutes: number): Promise<number> {
+    const res = await query<{ count: string }>(
+      `SELECT COUNT(*) AS count
+       FROM email_otp_challenges
+       WHERE email = $1 AND created_at > NOW() - ($2 || ' minutes')::interval`,
+      [email, String(windowMinutes)]
+    );
+    return parseInt(res.rows[0].count, 10);
+  }
+
+  async consumePendingEmailOtpsAndInsert(
+    email: string,
+    otpHash: string,
+    expirySeconds: number,
+    maxAttempts: number
+  ): Promise<string> {
+    await query(
+      `UPDATE email_otp_challenges
+       SET consumed_at = NOW()
+       WHERE email = $1 AND consumed_at IS NULL`,
+      [email]
+    );
+    const inserted = await query<{ id: string }>(
+      `INSERT INTO email_otp_challenges (email, otp_hash, expires_at, max_attempts)
+       VALUES ($1, $2, NOW() + ($3 || ' seconds')::interval, $4)
+       RETURNING id`,
+      [email, otpHash, String(expirySeconds), maxAttempts]
+    );
+    return inserted.rows[0].id;
+  }
+
+  async deleteEmailOtpChallenge(id: string): Promise<void> {
+    await query('DELETE FROM email_otp_challenges WHERE id = $1', [id]);
+  }
+
+  async findLatestActiveEmailOtpChallenge(email: string): Promise<OtpChallengeRecord | null> {
+    const res = await query<OtpChallengeRecord>(
+      `SELECT id, otp_hash, expires_at, attempts, max_attempts
+       FROM email_otp_challenges
+       WHERE email = $1 AND consumed_at IS NULL
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [email]
+    );
+    return res.rows[0] ?? null;
+  }
+
+  async updateEmailOtpAttempts(id: string, nextAttempts: number): Promise<void> {
+    await query('UPDATE email_otp_challenges SET attempts = $2 WHERE id = $1', [id, nextAttempts]);
+  }
+
+  async consumeEmailOtpChallenge(id: string): Promise<boolean> {
+    const res = await query(
+      'UPDATE email_otp_challenges SET consumed_at = NOW() WHERE id = $1 AND consumed_at IS NULL RETURNING id',
+      [id]
+    );
+    return Boolean(res.rowCount && res.rowCount > 0);
   }
 }
 

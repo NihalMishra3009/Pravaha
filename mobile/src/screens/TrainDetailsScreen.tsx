@@ -1,6 +1,6 @@
-import { Ionicons } from '@expo/vector-icons';
 import { RouteProp, useNavigation, useRoute } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import React, { useState } from 'react';
@@ -8,15 +8,23 @@ import { useTranslation } from 'react-i18next';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { AppButton } from '../components/AppButton';
 import { AppCard } from '../components/AppCard';
+import { AppIcon } from '../components/AppIcon';
 import { ScreenContainer } from '../components/ScreenContainer';
+import { SectionHeader } from '../components/SectionHeader';
 import { StatusBadge } from '../components/StatusBadge';
 import {
   formatCurrencyInr,
   formatDurationMinutes,
   getStationLocalizedName,
 } from '../constants/stations';
+import { useApp } from '../context/AppContext';
+import {
+  formatLocaleNumber,
+  formatLocaleTime,
+  localizeDigits,
+} from '../i18n/localeFormat';
 import { RootStackParamList } from '../navigation/types';
-import { COLORS, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { COLORS, FONT_FAMILIES, RADII, SHADOWS, SPACING, TYPOGRAPHY } from '../theme/tokens';
 import { CoachClass } from '../types/models';
 
 type DetailsRoute = RouteProp<RootStackParamList, 'TrainDetails'>;
@@ -26,6 +34,7 @@ const CLASS_KEYS: CoachClass[] = ['STANDARD', 'EXECUTIVE', 'BUSINESS'];
 
 export const TrainDetailsScreen: React.FC = () => {
   const { t } = useTranslation();
+  const { language } = useApp();
   const route = useRoute<DetailsRoute>();
   const navigation = useNavigation<DetailsNav>();
   const { train, passengers } = route.params;
@@ -39,7 +48,7 @@ export const TrainDetailsScreen: React.FC = () => {
 
   return (
     <ScreenContainer
-      title={`${t('home.trainPrefix', { number: train.trainNumber })}`}
+      title={`${t('home.trainPrefix', { number: localizeDigits(train.trainNumber, language) })}`}
       subtitle={train.trainName}
       onBack={() => navigation.goBack()}
     >
@@ -51,46 +60,64 @@ export const TrainDetailsScreen: React.FC = () => {
           contentFit="cover"
         />
         <LinearGradient
-          colors={['rgba(9,14,22,0.2)', 'rgba(9,14,22,0.92)']}
+          colors={['rgba(16, 16, 53, 0.15)', 'rgba(16, 16, 53, 0.88)']}
           style={styles.heroGrad}
         />
         <View style={styles.heroBody}>
-          <StatusBadge label={`${train.maxSpeedKmh} ${t('common.kmh')} • ${serviceBadgeLabel}`} />
+          <StatusBadge
+            label={`${formatLocaleNumber(train.maxSpeedKmh, language)} ${t('common.kmh')} • ${serviceBadgeLabel}`}
+            color={COLORS.primary}
+            backgroundColor={COLORS.surfaceTint}
+          />
           <Text style={styles.heroRoute}>
             {originDisplay} → {destDisplay}
           </Text>
           <Text style={styles.heroMeta}>
-            {train.origin.departureTime} – {train.destination.arrivalTime} •{' '}
-            {formatDurationMinutes(train.durationMinutes, t)} • {train.distanceKm} {t('common.km')}
+            {formatLocaleTime(train.origin.departureTime, language)} –{' '}
+            {formatLocaleTime(train.destination.arrivalTime, language)} •{' '}
+            {formatDurationMinutes(train.durationMinutes, t, language)} •{' '}
+            {formatLocaleNumber(train.distanceKm, language)} {t('common.km')}
           </Text>
         </View>
       </View>
 
       {/* Class Selection */}
       <View style={styles.section}>
-        <Text style={styles.sectionTitle}>{t('trainDetails.selectClass')}</Text>
+        <SectionHeader title={t('trainDetails.selectClass')} />
         {CLASS_KEYS.map((clsKey) => {
           const info = train.classes[clsKey];
           const active = selectedClass === clsKey;
           return (
             <Pressable
               key={clsKey}
-              onPress={() => setSelectedClass(clsKey)}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setSelectedClass(clsKey);
+              }}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
               style={[styles.classCard, active && styles.classCardActive]}
             >
               <View style={styles.classTop}>
-                <View style={{ flex: 1, paddingRight: SPACING.sm }}>
-                  <Text style={styles.classTitle}>
-                    {t(`trainDetails.classes.${clsKey}.title`)}
-                  </Text>
+                <View style={styles.classTitleCol}>
+                  <View style={styles.classTitleRow}>
+                    <Text style={[styles.classTitle, active && styles.classTitleActive]}>
+                      {t(`trainDetails.classes.${clsKey}.title`)}
+                    </Text>
+                    {active ? <AppIcon name="check-circle" size={18} color={COLORS.primary} /> : null}
+                  </View>
                   <Text style={styles.classLayout}>
                     {t(`trainDetails.classes.${clsKey}.layout`)}
                   </Text>
                 </View>
                 <View style={styles.rightAlign}>
-                  <Text style={styles.classPrice}>{formatCurrencyInr(info.fareInr)}</Text>
+                  <Text style={[styles.classPrice, active && styles.classTitleActive]}>
+                    {formatCurrencyInr(info.fareInr, language)}
+                  </Text>
                   <Text style={styles.classSeats}>
-                    {t('trainDetails.seatsLeft', { count: info.availableSeats })}
+                    {t('trainDetails.seatsLeft', {
+                      count: formatLocaleNumber(info.availableSeats, language),
+                    })}
                   </Text>
                 </View>
               </View>
@@ -104,7 +131,7 @@ export const TrainDetailsScreen: React.FC = () => {
 
       {/* Stop-by-stop Timetable */}
       <AppCard>
-        <Text style={styles.sectionTitle}>{t('trainDetails.timetableTitle')}</Text>
+        <SectionHeader title={t('trainDetails.timetableTitle')} />
         <View style={styles.timeline}>
           {train.stops.map((stop, idx) => {
             const isFirst = idx === 0;
@@ -128,16 +155,21 @@ export const TrainDetailsScreen: React.FC = () => {
                     </Text>
                     <Text style={styles.stopTime}>
                       {isFirst
-                        ? `${t('common.dep')} ${stop.departureTime}`
+                        ? `${t('common.dep')} ${formatLocaleTime(stop.departureTime ?? '', language)}`
                         : isLast
-                        ? `${t('common.arr')} ${stop.arrivalTime}`
-                        : `${stop.arrivalTime} – ${stop.departureTime}`}
+                        ? `${t('common.arr')} ${formatLocaleTime(stop.arrivalTime ?? '', language)}`
+                        : `${formatLocaleTime(stop.arrivalTime ?? '', language)} – ${formatLocaleTime(
+                            stop.departureTime ?? '',
+                            language
+                          )}`}
                     </Text>
                   </View>
                   <Text style={styles.stopSub}>
-                    {t('common.platform')} {stop.platform}
+                    {t('common.platform')} {formatLocaleNumber(stop.platform, language)}
                     {stop.haltMinutes > 0
-                      ? ` • ${t('trainDetails.haltMin', { count: stop.haltMinutes })}`
+                      ? ` • ${t('trainDetails.haltMin', {
+                          count: formatLocaleNumber(stop.haltMinutes, language),
+                        })}`
                       : ` • ${t('trainDetails.terminus')}`}
                   </Text>
                 </View>
@@ -160,7 +192,7 @@ export const TrainDetailsScreen: React.FC = () => {
             initialClass: selectedClass,
           })
         }
-        icon={<Ionicons name="grid-outline" size={18} color={COLORS.bg} />}
+        icon={<AppIcon name="grid" size={18} color={COLORS.white} />}
       />
     </ScreenContainer>
   );
@@ -168,12 +200,13 @@ export const TrainDetailsScreen: React.FC = () => {
 
 const styles = StyleSheet.create({
   heroBanner: {
-    height: 185,
+    height: 192,
     borderRadius: RADII.lg,
     overflow: 'hidden',
     borderWidth: 1,
     borderColor: COLORS.border,
     justifyContent: 'flex-end',
+    ...SHADOWS.card,
   },
   heroImg: {
     ...StyleSheet.absoluteFill,
@@ -186,51 +219,61 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   heroRoute: {
-    ...TYPOGRAPHY.h2,
-    color: COLORS.textPrimary,
+    ...TYPOGRAPHY.sectionHeading,
+    color: COLORS.white,
   },
   heroMeta: {
     ...TYPOGRAPHY.caption,
-    color: COLORS.textSecondary,
+    color: '#E5E7EF',
   },
   section: {
     gap: SPACING.sm,
   },
-  sectionTitle: {
-    ...TYPOGRAPHY.h2,
-    color: COLORS.textPrimary,
-    marginBottom: SPACING.xs,
-  },
   classCard: {
-    backgroundColor: COLORS.card,
-    borderRadius: RADII.md,
+    backgroundColor: COLORS.background,
+    borderRadius: RADII.lg,
     borderWidth: 1,
     borderColor: COLORS.border,
-    padding: SPACING.md,
+    padding: SPACING.lg,
     gap: SPACING.xs,
+    ...SHADOWS.card,
   },
   classCardActive: {
-    borderColor: COLORS.accent,
-    backgroundColor: COLORS.elevated,
+    borderColor: COLORS.primary,
+    borderWidth: 1.5,
+    backgroundColor: COLORS.surfaceTint,
   },
   classTop: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
   },
+  classTitleCol: {
+    flex: 1,
+    paddingRight: SPACING.sm,
+    gap: 2,
+  },
+  classTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+  },
   classTitle: {
-    ...TYPOGRAPHY.h3,
+    ...TYPOGRAPHY.cardTitle,
     color: COLORS.textPrimary,
   },
+  classTitleActive: {
+    color: COLORS.primary,
+  },
   classLayout: {
-    ...TYPOGRAPHY.caption,
-    color: COLORS.accent,
+    ...TYPOGRAPHY.captionMedium,
+    color: COLORS.primary,
   },
   rightAlign: {
     alignItems: 'flex-end',
   },
   classPrice: {
-    ...TYPOGRAPHY.h2,
+    ...TYPOGRAPHY.sectionHeading,
     color: COLORS.textPrimary,
   },
   classSeats: {
@@ -240,7 +283,7 @@ const styles = StyleSheet.create({
   classPerks: {
     ...TYPOGRAPHY.caption,
     color: COLORS.textSecondary,
-    marginTop: 4,
+    marginTop: SPACING.xs,
   },
   timeline: {
     marginTop: SPACING.md,
@@ -258,14 +301,14 @@ const styles = StyleSheet.create({
     width: 10,
     height: 10,
     borderRadius: 5,
-    backgroundColor: COLORS.textSecondary,
-    marginTop: 4,
+    backgroundColor: COLORS.controlBorder,
+    marginTop: 5,
   },
   stopDotTerminal: {
     width: 12,
     height: 12,
     borderRadius: 6,
-    backgroundColor: COLORS.accent,
+    backgroundColor: COLORS.primary,
   },
   railLine: {
     flex: 1,
@@ -289,18 +332,18 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   stopTime: {
-    ...TYPOGRAPHY.caption,
-    color: COLORS.accent,
-    fontWeight: '700',
+    ...TYPOGRAPHY.label,
+    color: COLORS.primary,
+    fontFamily: FONT_FAMILIES.bodySemiBold,
   },
   stopSub: {
     ...TYPOGRAPHY.caption,
-    color: COLORS.textMuted,
+    color: COLORS.textSecondary,
     marginTop: 2,
   },
   disclaimer: {
     ...TYPOGRAPHY.caption,
-    color: COLORS.textMuted,
+    color: COLORS.textSecondary,
     textAlign: 'center',
   },
 });

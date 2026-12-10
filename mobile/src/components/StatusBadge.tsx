@@ -12,8 +12,8 @@ interface StatusBadgeProps {
 
 export const StatusBadge: React.FC<StatusBadgeProps> = ({
   label,
-  color = COLORS.accent,
-  backgroundColor = COLORS.accentMuted,
+  color = COLORS.primary,
+  backgroundColor = COLORS.surfaceTint,
   pulse = false,
   style,
 }) => {
@@ -21,12 +21,16 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
     <View
       style={[
         styles.badge,
-        { backgroundColor, borderColor: `${color}55` },
+        { backgroundColor, borderColor: `${color}33` },
         style,
       ]}
+      accessibilityRole="text"
+      accessibilityLabel={label}
     >
       {pulse ? <View style={[styles.dot, { backgroundColor: color }]} /> : null}
-      <Text style={[styles.text, { color }]}>{label}</Text>
+      <Text style={[styles.text, { color }]} numberOfLines={1}>
+        {label}
+      </Text>
     </View>
   );
 };
@@ -37,7 +41,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: SPACING.sm + 2,
-    paddingVertical: 4,
+    paddingVertical: 5,
     borderRadius: RADII.pill,
     borderWidth: 1,
     alignSelf: 'flex-start',
@@ -48,7 +52,7 @@ const styles = StyleSheet.create({
     borderRadius: 3,
   },
   text: {
-    ...TYPOGRAPHY.micro,
-    textTransform: 'uppercase',
+    ...TYPOGRAPHY.captionMedium,
+    fontWeight: '600',
   },
 });

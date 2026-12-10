@@ -30,9 +30,9 @@ export function setI18nLanguage(lang: LanguageCode): void {
 
 export const LOCALE_BY_LANGUAGE: Record<LanguageCode, string> = {
   en: 'en-IN',
-  hi: 'hi-IN',
-  gu: 'gu-IN',
-  mr: 'mr-IN',
+  hi: 'hi-IN-u-nu-deva',
+  gu: 'gu-IN-u-nu-gujr',
+  mr: 'mr-IN-u-nu-deva',
 };
 
 export const LANGUAGE_META: Array<{

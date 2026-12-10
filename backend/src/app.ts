@@ -5,7 +5,10 @@ import { env } from './config/env';
 import { pool } from './db/pool';
 import { errorHandler } from './middleware/errorHandler';
 import { authRouter } from './modules/identity-access';
-import { notificationsRouter } from './modules/communication';
+import {
+  ensurePushNotificationsRegistered,
+  notificationsRouter,
+} from './modules/communication';
 import { ensureJourneyLifecycleConsumersRegistered } from './modules/journey-lifecycle';
 import docsRoutes from './routes/docs';
 import realtimeRoutes from './realtime/realtime.routes';
@@ -28,6 +31,7 @@ import {
 } from './modules/station-navigation';
 
 export function createApp() {
+  ensurePushNotificationsRegistered();
   ensureJourneyLifecycleConsumersRegistered();
   ensureJourneyOrchestrationConsumersRegistered();
   ensureJourneyRecoveryConsumersRegistered();

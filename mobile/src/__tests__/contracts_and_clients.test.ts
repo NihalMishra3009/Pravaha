@@ -56,6 +56,9 @@ describe('Mobile Passenger App — Contracts, Pricing & Auth Guard Regression', 
   it('triggers HTTP 401 auto-logout only for authenticated non-public endpoints', () => {
     assert.equal(isPublicAuthEndpoint('/api/auth/login'), true);
     assert.equal(isPublicAuthEndpoint('/api/auth/otp/verify'), true);
+    assert.equal(isPublicAuthEndpoint('/api/auth/email-otp/request'), true);
+    assert.equal(isPublicAuthEndpoint('/api/auth/email-otp/verify'), true);
+    assert.equal(isPublicAuthEndpoint('/api/auth/google'), true);
     assert.equal(isPublicAuthEndpoint('/api/bookings'), false);
 
     assert.equal(

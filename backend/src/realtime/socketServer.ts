@@ -2,7 +2,7 @@ import { DomainEventType, REALTIME_EVENT_CHANNEL, SimulationClockDto } from '@pr
 import { Server as HttpServer } from 'http';
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import { env } from '../config/env';
-import { AuthPayload, verifyAuthToken } from '../middleware/auth';
+import { AuthPayload, verifyRequestAuthToken } from '../middleware/auth';
 
 let io: SocketIOServer | null = null;
 
@@ -32,20 +32,21 @@ export function initSocketServer(httpServer: HttpServer): SocketIOServer {
     transports: ['websocket', 'polling'],
   });
 
-  // Enforce authenticated JWT on all Socket.IO connections
+  // Enforce authenticated JWT (Clerk session JWT or PRAVAHA Guest/Ops HS256 JWT) on Socket.IO
   io.use((socket, next) => {
     const token = extractHandshakeToken(socket);
     if (!token) {
       next(new Error('UNAUTHORIZED: Authentication token required'));
       return;
     }
-    try {
-      const user = verifyAuthToken(token);
-      socket.data.user = user;
-      next();
-    } catch {
-      next(new Error('UNAUTHORIZED: Invalid or expired token'));
-    }
+    void verifyRequestAuthToken(token)
+      .then((user) => {
+        socket.data.user = user;
+        next();
+      })
+      .catch(() => {
+        next(new Error('UNAUTHORIZED: Invalid or expired token'));
+      });
   });
 
   io.on('connection', (socket: Socket) => {

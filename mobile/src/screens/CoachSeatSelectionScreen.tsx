@@ -1,4 +1,3 @@
-import { Ionicons } from '@expo/vector-icons';
 import { computeBookingFareBreakdown } from '@pravaha/contracts';
 import { RouteProp, useNavigation, useRoute } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -6,7 +5,6 @@ import * as Haptics from 'expo-haptics';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  ActivityIndicator,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -15,13 +13,18 @@ import {
 } from 'react-native';
 import { AppButton } from '../components/AppButton';
 import { AppCard } from '../components/AppCard';
+import { AppIcon } from '../components/AppIcon';
 import { AppInput } from '../components/AppInput';
+import { BrandGradientBar } from '../components/BrandGradientBar';
 import { ScreenContainer } from '../components/ScreenContainer';
+import { SectionHeader } from '../components/SectionHeader';
+import { LoadingStateView } from '../components/StateFeedbackCard';
 import { formatCurrencyInr } from '../constants/stations';
 import { useApp } from '../context/AppContext';
+import { formatLocaleNumber, localizeDigits } from '../i18n/localeFormat';
 import { RootStackParamList } from '../navigation/types';
 import { apiClient } from '../services/apiClient';
-import { COLORS, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { COLORS, FONT_FAMILIES, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
 import { CoachLayout, SeatItem } from '../types/models';
 
 type SeatRoute = RouteProp<RootStackParamList, 'CoachSeatSelection'>;
@@ -39,7 +42,7 @@ export const CoachSeatSelectionScreen: React.FC = () => {
   const route = useRoute<SeatRoute>();
   const navigation = useNavigation<SeatNav>();
   const { train, passengers: passengerCount, initialClass = 'STANDARD' } = route.params;
-  const { user, refreshBookings, refreshNotifications } = useApp();
+  const { user, language, refreshBookings, refreshNotifications } = useApp();
 
   const [coaches, setCoaches] = useState<CoachLayout[]>([]);
   const [selectedCoachCode, setSelectedCoachCode] = useState<string>('');
@@ -78,7 +81,7 @@ export const CoachSeatSelectionScreen: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [train.scheduleId, train.travelDate, initialClass]);
+  }, [train.scheduleId, train.travelDate, train.origin.code, train.destination.code, initialClass]);
 
   useEffect(() => {
     void loadSeatMap();
@@ -115,7 +118,6 @@ export const CoachSeatSelectionScreen: React.FC = () => {
     });
   };
 
-  // Group seats by row for interactive coach matrix
   const rows = useMemo(() => {
     if (!activeCoach) return [];
     const byRow = new Map<number, SeatItem[]>();
@@ -127,7 +129,6 @@ export const CoachSeatSelectionScreen: React.FC = () => {
     return Array.from(byRow.entries()).sort((a, b) => a[0] - b[0]);
   }, [activeCoach]);
 
-  // Fare Calculation based on selected seats' coach classes via @pravaha/contracts
   const fareSummary = useMemo(() => {
     const selectedFares = selectedSeatIds
       .map((sid) => seatLookup.get(sid))
@@ -156,30 +157,39 @@ export const CoachSeatSelectionScreen: React.FC = () => {
   const handleConfirmBooking = async () => {
     setError(null);
     if (selectedSeatIds.length !== passengerCount) {
-      setError(t('seatSelection.errors.selectSeats', { count: passengerCount }));
+      setError(
+        t('seatSelection.errors.selectSeats', {
+          count: formatLocaleNumber(passengerCount, language),
+        })
+      );
       return;
     }
 
     for (let i = 0; i < paxForms.length; i++) {
       const p = paxForms[i];
       if (p.fullName.trim().length < 2) {
-        setError(t('seatSelection.errors.enterName', { num: i + 1 }));
+        setError(
+          t('seatSelection.errors.enterName', { num: formatLocaleNumber(i + 1, language) })
+        );
         return;
       }
       const ageNum = parseInt(p.age, 10);
       if (Number.isNaN(ageNum) || ageNum < 1 || ageNum > 120) {
-        setError(t('seatSelection.errors.invalidAge', { num: i + 1 }));
+        setError(
+          t('seatSelection.errors.invalidAge', { num: formatLocaleNumber(i + 1, language) })
+        );
         return;
       }
       if (!/^\d{4}$/.test(p.idLast4)) {
-        setError(t('seatSelection.errors.invalidId', { num: i + 1 }));
+        setError(
+          t('seatSelection.errors.invalidId', { num: formatLocaleNumber(i + 1, language) })
+        );
         return;
       }
     }
 
     setSubmitting(true);
     try {
-      // 1. Lock segment seats to prevent concurrent duplicate booking
       await apiClient.lockSeats(
         train.scheduleId,
         train.travelDate,
@@ -188,11 +198,9 @@ export const CoachSeatSelectionScreen: React.FC = () => {
         train.destination.code
       );
 
-      // 2. Determine coach class from first selected seat
       const firstEntry = seatLookup.get(selectedSeatIds[0]);
       const coachClass = firstEntry?.coach.coachClass ?? initialClass;
 
-      // 3. Create persistent booking with idempotency key
       const idempotencyKey = `mob-${train.scheduleId}-${train.travelDate}-${selectedSeatIds.join('_')}-${Date.now()}`;
       const res = await apiClient.createBooking({
         scheduleId: train.scheduleId,
@@ -217,7 +225,6 @@ export const CoachSeatSelectionScreen: React.FC = () => {
       navigation.replace('BookingConfirmation', { bookingId: res.booking.id });
     } catch (e) {
       setError((e as Error).message);
-      // Reload seat map in case another passenger took the seat
       await loadSeatMap();
     } finally {
       setSubmitting(false);
@@ -229,7 +236,7 @@ export const CoachSeatSelectionScreen: React.FC = () => {
       ? 1
       : activeCoach?.layoutType === '2+2'
       ? 1
-      : 2; // 3+2 -> aisle after 3rd col (index 2)
+      : 2;
 
   return (
     <ScreenContainer
@@ -237,15 +244,12 @@ export const CoachSeatSelectionScreen: React.FC = () => {
       subtitle={t('seatSelection.subtitle', {
         from: train.origin.code,
         to: train.destination.code,
-        count: passengerCount,
+        count: formatLocaleNumber(passengerCount, language),
       })}
       onBack={() => navigation.goBack()}
     >
       {loading ? (
-        <View style={styles.centerBox}>
-          <ActivityIndicator size="large" color={COLORS.accent} />
-          <Text style={styles.mutedText}>{t('seatSelection.loadingSeats')}</Text>
-        </View>
+        <LoadingStateView message={t('seatSelection.loadingSeats')} />
       ) : (
         <>
           {/* Coach Tabs */}
@@ -264,16 +268,20 @@ export const CoachSeatSelectionScreen: React.FC = () => {
                     void Haptics.selectionAsync();
                     setSelectedCoachCode(c.coachCode);
                   }}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
                   style={[styles.coachTab, active && styles.coachTabActive]}
                 >
                   <Text style={[styles.coachCode, active && styles.coachCodeActive]}>
                     {c.coachCode}
                   </Text>
-                  <Text style={styles.coachClass}>
+                  <Text style={[styles.coachClass, active && styles.coachCodeActive]}>
                     {t(`trainDetails.classes.${c.coachClass}.short`)}
                   </Text>
                   <Text style={styles.coachAvail}>
-                    {t('seatSelection.freeCount', { count: availCount })}
+                    {t('seatSelection.freeCount', {
+                      count: formatLocaleNumber(availCount, language),
+                    })}
                   </Text>
                 </Pressable>
               );
@@ -295,7 +303,7 @@ export const CoachSeatSelectionScreen: React.FC = () => {
               <Text style={styles.legendText}>{t('seatSelection.occupied')}</Text>
             </View>
             <View style={styles.legendItem}>
-              <Ionicons name="accessibility" size={14} color={COLORS.info} />
+              <AppIcon name="accessibility" size={14} color={COLORS.info} />
               <Text style={styles.legendText}>{t('seatSelection.accessible')}</Text>
             </View>
           </View>
@@ -304,13 +312,16 @@ export const CoachSeatSelectionScreen: React.FC = () => {
           {activeCoach ? (
             <AppCard style={styles.coachCard}>
               <View style={styles.coachNose}>
-                <Ionicons name="arrow-up" size={14} color={COLORS.accent} />
+                <AppIcon name="arrow-up" size={15} color={COLORS.primary} />
                 <Text style={styles.coachNoseText}>
                   {t('seatSelection.coachHeader', {
                     code: activeCoach.coachCode,
                     className: t(`trainDetails.classes.${activeCoach.coachClass}.title`),
-                    layout: activeCoach.layoutType,
-                    fare: formatCurrencyInr(train.classes[activeCoach.coachClass].fareInr),
+                    layout: localizeDigits(activeCoach.layoutType, language),
+                    fare: formatCurrencyInr(
+                      train.classes[activeCoach.coachClass].fareInr,
+                      language
+                    ),
                   })}
                 </Text>
               </View>
@@ -318,16 +329,22 @@ export const CoachSeatSelectionScreen: React.FC = () => {
               <View style={styles.seatGrid}>
                 {rows.map(([rowNum, seats]) => (
                   <View key={rowNum} style={styles.seatRow}>
-                    <Text style={styles.rowLabel}>{rowNum}</Text>
+                    <Text style={styles.rowLabel}>{formatLocaleNumber(rowNum, language)}</Text>
                     <View style={styles.rowSeats}>
                       {seats.map((seat, colIdx) => {
                         const isSelected = selectedSeatIds.includes(seat.id);
                         const isOccupied = seat.status === 'OCCUPIED';
+                        const localSeat = localizeDigits(seat.seatNumber, language);
                         return (
                           <React.Fragment key={seat.id}>
                             <Pressable
                               disabled={isOccupied}
                               onPress={() => toggleSeat(seat)}
+                              accessibilityRole="button"
+                              accessibilityState={{ selected: isSelected, disabled: isOccupied }}
+                              accessibilityLabel={t('seatSelection.seatA11y', {
+                                seat: localSeat,
+                              })}
                               style={[
                                 styles.seatBox,
                                 isOccupied
@@ -344,13 +361,13 @@ export const CoachSeatSelectionScreen: React.FC = () => {
                                   isOccupied && styles.seatNumOccupied,
                                 ]}
                               >
-                                {seat.seatNumber}
+                                {localSeat}
                               </Text>
                               {seat.isAccessible && !isOccupied ? (
-                                <Ionicons
+                                <AppIcon
                                   name="accessibility"
-                                  size={9}
-                                  color={isSelected ? COLORS.bg : COLORS.info}
+                                  size={10}
+                                  color={isSelected ? COLORS.white : COLORS.info}
                                 />
                               ) : null}
                             </Pressable>
@@ -369,7 +386,7 @@ export const CoachSeatSelectionScreen: React.FC = () => {
 
           {/* Passenger Forms */}
           <View style={styles.formsSection}>
-            <Text style={styles.sectionTitle}>{t('seatSelection.passengerDetails')}</Text>
+            <SectionHeader title={t('seatSelection.passengerDetails')} />
             {paxForms.map((pax, idx) => {
               const assignedId = selectedSeatIds[idx];
               const assigned = assignedId ? seatLookup.get(assignedId) : undefined;
@@ -377,16 +394,25 @@ export const CoachSeatSelectionScreen: React.FC = () => {
                 <AppCard key={idx} style={styles.paxCard}>
                   <View style={styles.paxCardHeader}>
                     <Text style={styles.paxCardTitle}>
-                      {t('seatSelection.passengerNum', { num: idx + 1 })}
+                      {t('seatSelection.passengerNum', {
+                        num: formatLocaleNumber(idx + 1, language),
+                      })}
                     </Text>
-                    <Text style={styles.assignedSeatPill}>
-                      {assigned
-                        ? t('seatSelection.coachSeatLabel', {
-                            coach: assigned.coach.coachCode,
-                            seat: assigned.seat.seatNumber,
-                          })
-                        : t('seatSelection.selectSeatAbove')}
-                    </Text>
+                    <View style={[styles.seatAssignPill, assigned && styles.seatAssignPillActive]}>
+                      <Text
+                        style={[
+                          styles.assignedSeatPill,
+                          assigned && styles.assignedSeatPillActive,
+                        ]}
+                      >
+                        {assigned
+                          ? t('seatSelection.coachSeatLabel', {
+                              coach: assigned.coach.coachCode,
+                              seat: localizeDigits(assigned.seat.seatNumber, language),
+                            })
+                          : t('seatSelection.selectSeatAbove')}
+                      </Text>
+                    </View>
                   </View>
 
                   <AppInput
@@ -428,29 +454,27 @@ export const CoachSeatSelectionScreen: React.FC = () => {
                   </View>
 
                   <View style={styles.genderRow}>
-                    {(['MALE', 'FEMALE', 'OTHER'] as const).map((g) => (
-                      <Pressable
-                        key={g}
-                        onPress={() =>
-                          setPaxForms((prev) =>
-                            prev.map((item, i) => (i === idx ? { ...item, gender: g } : item))
-                          )
-                        }
-                        style={[
-                          styles.genderChip,
-                          pax.gender === g && styles.genderChipActive,
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.genderText,
-                            pax.gender === g && styles.genderTextActive,
-                          ]}
+                    {(['MALE', 'FEMALE', 'OTHER'] as const).map((g) => {
+                      const active = pax.gender === g;
+                      return (
+                        <Pressable
+                          key={g}
+                          onPress={() =>
+                            setPaxForms((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, gender: g } : item))
+                            )
+                          }
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: active }}
+                          style={[styles.genderChip, active && styles.genderChipActive]}
                         >
-                          {t(`seatSelection.gender.${g}`)}
-                        </Text>
-                      </Pressable>
-                    ))}
+                          {active ? <AppIcon name="check" size={14} color={COLORS.primary} /> : null}
+                          <Text style={[styles.genderText, active && styles.genderTextActive]}>
+                            {t(`seatSelection.gender.${g}`)}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
                   </View>
                 </AppCard>
               );
@@ -459,35 +483,45 @@ export const CoachSeatSelectionScreen: React.FC = () => {
 
           {/* Fare Breakdown */}
           <AppCard elevated style={styles.fareCard}>
-            <Text style={styles.sectionTitle}>{t('seatSelection.fareSummaryTitle')}</Text>
+            <BrandGradientBar height={4} style={styles.fareTopAccent} />
+            <Text style={styles.fareCardTitle}>{t('seatSelection.fareSummaryTitle')}</Text>
             <View style={styles.fareLine}>
               <Text style={styles.fareLabel}>
                 {t('seatSelection.baseFare', {
-                  count: selectedSeatIds.length || passengerCount,
+                  count: formatLocaleNumber(selectedSeatIds.length || passengerCount, language),
                 })}
               </Text>
-              <Text style={styles.fareVal}>{formatCurrencyInr(fareSummary.base)}</Text>
+              <Text style={styles.fareVal}>{formatCurrencyInr(fareSummary.base, language)}</Text>
             </View>
             <View style={styles.fareLine}>
               <Text style={styles.fareLabel}>{t('seatSelection.platformFee')}</Text>
-              <Text style={styles.fareVal}>{formatCurrencyInr(fareSummary.convenienceFee)}</Text>
+              <Text style={styles.fareVal}>
+                {formatCurrencyInr(fareSummary.convenienceFee, language)}
+              </Text>
             </View>
             <View style={styles.fareLine}>
               <Text style={styles.fareLabel}>{t('seatSelection.gst')}</Text>
-              <Text style={styles.fareVal}>{formatCurrencyInr(fareSummary.gst)}</Text>
+              <Text style={styles.fareVal}>{formatCurrencyInr(fareSummary.gst, language)}</Text>
             </View>
             <View style={styles.fareDivider} />
             <View style={styles.fareLine}>
               <Text style={styles.fareTotalLabel}>{t('seatSelection.totalPayable')}</Text>
-              <Text style={styles.fareTotalVal}>{formatCurrencyInr(fareSummary.total)}</Text>
+              <Text style={styles.fareTotalVal}>
+                {formatCurrencyInr(fareSummary.total, language)}
+              </Text>
             </View>
           </AppCard>
 
-          {error ? <Text style={styles.errorText}>{error}</Text> : null}
+          {error ? (
+            <View style={styles.errorBox}>
+              <AppIcon name="alert-circle" size={16} color={COLORS.error} />
+              <Text style={styles.errorText}>{error}</Text>
+            </View>
+          ) : null}
 
           <AppButton
             title={t('seatSelection.confirmBtn', {
-              amount: formatCurrencyInr(fareSummary.total),
+              amount: formatCurrencyInr(fareSummary.total, language),
             })}
             onPress={() => void handleConfirmBooking()}
             loading={submitting}
@@ -501,48 +535,41 @@ export const CoachSeatSelectionScreen: React.FC = () => {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  centerBox: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: SPACING.xxxl,
-    gap: SPACING.md,
-  },
-  mutedText: {
-    ...TYPOGRAPHY.body,
-    color: COLORS.textSecondary,
-  },
   coachTabs: {
     gap: SPACING.sm,
   },
   coachTab: {
-    minWidth: 74,
+    minWidth: 80,
+    minHeight: 62,
     paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.sm,
     borderRadius: RADII.md,
-    backgroundColor: COLORS.card,
+    backgroundColor: COLORS.background,
     borderWidth: 1,
     borderColor: COLORS.border,
     alignItems: 'center',
+    justifyContent: 'center',
   },
   coachTabActive: {
-    borderColor: COLORS.accent,
-    backgroundColor: COLORS.elevated,
+    borderColor: COLORS.primary,
+    borderWidth: 1.5,
+    backgroundColor: COLORS.surfaceTint,
   },
   coachCode: {
-    ...TYPOGRAPHY.h3,
+    ...TYPOGRAPHY.cardTitle,
     color: COLORS.textPrimary,
   },
   coachCodeActive: {
-    color: COLORS.accent,
+    color: COLORS.primary,
   },
   coachClass: {
-    fontSize: 10,
+    ...TYPOGRAPHY.captionMedium,
     color: COLORS.textSecondary,
-    fontWeight: '600',
   },
   coachAvail: {
-    fontSize: 10,
-    color: COLORS.accent,
+    fontFamily: FONT_FAMILIES.bodyMedium,
+    fontSize: 11,
+    color: COLORS.success,
     marginTop: 2,
   },
   legendRow: {
@@ -550,6 +577,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     flexWrap: 'wrap',
     gap: SPACING.sm,
+    paddingHorizontal: SPACING.xs,
   },
   legendItem: {
     flexDirection: 'row',
@@ -557,8 +585,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   legendSwatch: {
-    width: 14,
-    height: 14,
+    width: 16,
+    height: 16,
     borderRadius: 4,
     borderWidth: 1,
   },
@@ -576,11 +604,12 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingBottom: SPACING.sm,
     borderBottomWidth: 1,
-    borderBottomColor: COLORS.borderSubtle,
+    borderBottomColor: COLORS.border,
   },
   coachNoseText: {
-    ...TYPOGRAPHY.micro,
+    ...TYPOGRAPHY.captionMedium,
     color: COLORS.textSecondary,
+    fontWeight: '600',
   },
   seatGrid: {
     gap: SPACING.sm,
@@ -591,9 +620,9 @@ const styles = StyleSheet.create({
     gap: SPACING.sm,
   },
   rowLabel: {
-    width: 20,
-    ...TYPOGRAPHY.caption,
-    color: COLORS.textMuted,
+    width: 22,
+    ...TYPOGRAPHY.captionMedium,
+    color: COLORS.textSecondary,
     textAlign: 'center',
   },
   rowSeats: {
@@ -603,47 +632,44 @@ const styles = StyleSheet.create({
     gap: SPACING.sm,
   },
   aisleGap: {
-    width: 18,
+    width: 16,
   },
   seatBox: {
-    width: 42,
-    height: 40,
+    width: 44,
+    height: 44,
     borderRadius: RADII.sm,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 1,
   },
   seatAvailable: {
-    backgroundColor: COLORS.bgSecondary,
-    borderColor: COLORS.border,
+    backgroundColor: COLORS.surfaceSecondary,
+    borderColor: COLORS.controlBorder,
   },
   seatSelected: {
-    backgroundColor: COLORS.accent,
-    borderColor: COLORS.accent,
+    backgroundColor: COLORS.primary,
+    borderColor: COLORS.primary,
   },
   seatOccupied: {
-    backgroundColor: '#101822',
-    borderColor: '#1B2836',
-    opacity: 0.45,
+    backgroundColor: '#EDEEF3',
+    borderColor: COLORS.border,
+    opacity: 0.65,
   },
   seatNumText: {
+    fontFamily: FONT_FAMILIES.bodySemiBold,
     fontSize: 12,
-    fontWeight: '700',
     color: COLORS.textPrimary,
   },
   seatNumSelected: {
-    color: COLORS.bg,
+    color: COLORS.white,
   },
   seatNumOccupied: {
-    color: COLORS.textMuted,
+    color: COLORS.textSecondary,
     textDecorationLine: 'line-through',
   },
   formsSection: {
     gap: SPACING.md,
-  },
-  sectionTitle: {
-    ...TYPOGRAPHY.h2,
-    color: COLORS.textPrimary,
   },
   paxCard: {
     gap: SPACING.md,
@@ -654,13 +680,28 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   paxCardTitle: {
-    ...TYPOGRAPHY.h3,
+    ...TYPOGRAPHY.cardTitle,
     color: COLORS.textPrimary,
   },
+  seatAssignPill: {
+    paddingHorizontal: SPACING.sm + 2,
+    paddingVertical: 4,
+    borderRadius: RADII.pill,
+    backgroundColor: COLORS.surfaceSecondary,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  seatAssignPillActive: {
+    backgroundColor: COLORS.surfaceTint,
+    borderColor: COLORS.primary,
+  },
   assignedSeatPill: {
-    ...TYPOGRAPHY.caption,
-    color: COLORS.accent,
-    fontWeight: '700',
+    ...TYPOGRAPHY.captionMedium,
+    color: COLORS.textSecondary,
+  },
+  assignedSeatPillActive: {
+    color: COLORS.primary,
+    fontFamily: FONT_FAMILIES.bodySemiBold,
   },
   twoCol: {
     flexDirection: 'row',
@@ -672,26 +713,45 @@ const styles = StyleSheet.create({
   },
   genderChip: {
     flex: 1,
+    minHeight: 44,
+    flexDirection: 'row',
+    gap: 5,
     paddingVertical: SPACING.sm,
     borderRadius: RADII.sm,
     borderWidth: 1,
     borderColor: COLORS.border,
-    backgroundColor: COLORS.bgSecondary,
+    backgroundColor: COLORS.surfaceSecondary,
     alignItems: 'center',
+    justifyContent: 'center',
   },
   genderChipActive: {
-    borderColor: COLORS.accent,
-    backgroundColor: COLORS.accentMuted,
+    borderColor: COLORS.primary,
+    borderWidth: 1.5,
+    backgroundColor: COLORS.surfaceTint,
   },
   genderText: {
-    ...TYPOGRAPHY.micro,
+    ...TYPOGRAPHY.captionMedium,
     color: COLORS.textSecondary,
+    fontSize: 13,
   },
   genderTextActive: {
-    color: COLORS.accent,
+    color: COLORS.primary,
+    fontFamily: FONT_FAMILIES.bodySemiBold,
   },
   fareCard: {
     gap: SPACING.sm,
+    overflow: 'hidden',
+  },
+  fareTopAccent: {
+    marginTop: -SPACING.lg,
+    marginHorizontal: -SPACING.lg,
+    width: undefined,
+    marginBottom: SPACING.xs,
+  },
+  fareCardTitle: {
+    ...TYPOGRAPHY.sectionHeading,
+    color: COLORS.textPrimary,
+    marginBottom: SPACING.xs,
   },
   fareLine: {
     flexDirection: 'row',
@@ -701,6 +761,7 @@ const styles = StyleSheet.create({
   fareLabel: {
     ...TYPOGRAPHY.body,
     color: COLORS.textSecondary,
+    fontSize: 15,
   },
   fareVal: {
     ...TYPOGRAPHY.bodyMedium,
@@ -712,16 +773,24 @@ const styles = StyleSheet.create({
     marginVertical: SPACING.xs,
   },
   fareTotalLabel: {
-    ...TYPOGRAPHY.h3,
+    ...TYPOGRAPHY.cardTitle,
     color: COLORS.textPrimary,
   },
   fareTotalVal: {
-    ...TYPOGRAPHY.h1,
-    color: COLORS.accent,
+    ...TYPOGRAPHY.pageHeading,
+    color: COLORS.primary,
+  },
+  errorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    backgroundColor: COLORS.errorBackground,
+    borderRadius: RADII.sm,
+    padding: SPACING.md,
   },
   errorText: {
-    ...TYPOGRAPHY.body,
+    flex: 1,
+    ...TYPOGRAPHY.caption,
     color: COLORS.error,
-    textAlign: 'center',
   },
 });

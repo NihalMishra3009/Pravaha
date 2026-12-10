@@ -6,6 +6,7 @@ import { runMigrations } from './db/migrate';
 import { seedDatabase } from './db/seed';
 import { initSocketServer } from './realtime/socketServer';
 import { outboxDispatcher } from './realtime/outbox';
+import { scheduledNotificationsService } from './modules/communication';
 import { getRailwayDataProvider } from './providers/railway';
 
 async function bootstrap() {
@@ -18,6 +19,7 @@ async function bootstrap() {
   const railwayProvider = getRailwayDataProvider();
   initSocketServer(server);
   await outboxDispatcher.start();
+  scheduledNotificationsService.start();
   await railwayProvider.startIngestion();
 
   server.listen(env.port, '0.0.0.0', () => {
@@ -27,6 +29,7 @@ async function bootstrap() {
 
   const shutdown = async () => {
     console.log('[MAHSR Backend] Shutting down gracefully...');
+    scheduledNotificationsService.stop();
     await railwayProvider.stopIngestion();
     await outboxDispatcher.stop();
     server.close(async () => {

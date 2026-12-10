@@ -1,4 +1,3 @@
-import { Ionicons } from '@expo/vector-icons';
 import type { JourneyRecoveryOfferDto } from '@pravaha/contracts';
 import { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import { CompositeNavigationProp, useNavigation } from '@react-navigation/native';
@@ -9,22 +8,32 @@ import { Alert, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Easing,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
   withTiming,
 } from 'react-native-reanimated';
 import { AppButton } from '../components/AppButton';
 import { AppCard } from '../components/AppCard';
+import { AppIcon } from '../components/AppIcon';
+import { BrandGradientBar } from '../components/BrandGradientBar';
 import { ScreenContainer } from '../components/ScreenContainer';
+import { EmptyStateCard, OfflineBannerCard } from '../components/StateFeedbackCard';
 import { StatusBadge } from '../components/StatusBadge';
 import {
   getLocalizedJourneyStateMeta,
   isLiveJourneyAllowed,
   JOURNEY_STAGES,
 } from '../constants/journeyStates';
+import { formatCurrencyInr } from '../constants/stations';
 import { useApp } from '../context/AppContext';
+import {
+  formatLocaleNumber,
+  formatLocaleTime,
+  localizeDigits,
+} from '../i18n/localeFormat';
 import { MainTabParamList, RootStackParamList } from '../navigation/types';
 import { formatClockIst } from '../services/clockSync';
-import { COLORS, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { COLORS, FONT_FAMILIES, MOTION, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
 
 type JourneyNav = CompositeNavigationProp<
   BottomTabNavigationProp<MainTabParamList, 'JourneyTab'>,
@@ -34,7 +43,9 @@ type JourneyNav = CompositeNavigationProp<
 export const LiveJourneyScreen: React.FC = () => {
   const { t } = useTranslation();
   const navigation = useNavigation<JourneyNav>();
+  const reducedMotion = useReducedMotion();
   const {
+    language,
     activeBooking,
     simulationBySchedule,
     simulationByRun,
@@ -68,11 +79,14 @@ export const LiveJourneyScreen: React.FC = () => {
   const progressAnim = useSharedValue(sim?.progressRatio ?? 0);
 
   useEffect(() => {
-    progressAnim.value = withTiming(sim?.progressRatio ?? 0, {
-      duration: 600,
-      easing: Easing.out(Easing.cubic),
-    });
-  }, [sim?.progressRatio, progressAnim]);
+    const nextVal = sim?.progressRatio ?? 0;
+    progressAnim.value = reducedMotion
+      ? nextVal
+      : withTiming(nextVal, {
+          duration: MOTION.standard,
+          easing: Easing.out(Easing.cubic),
+        });
+  }, [sim?.progressRatio, progressAnim, reducedMotion]);
 
   const progressFillStyle = useAnimatedStyle(() => ({
     width: `${Math.max(4, Math.min(100, progressAnim.value * 100))}%`,
@@ -100,21 +114,30 @@ export const LiveJourneyScreen: React.FC = () => {
 
   const handleAcceptRecovery = (offer: JourneyRecoveryOfferDto) => {
     Alert.alert(
-      'Confirm Alternate Train Switch',
-      `Switch booking to Train #${offer.candidateTrainNumber} (${offer.candidateDepartureIst} IST)? Your current booking will only change after you confirm.`,
+      t('liveJourney.confirmSwitchTitle'),
+      t('liveJourney.confirmSwitchBody', {
+        number: localizeDigits(offer.candidateTrainNumber ?? '', language),
+        time: `${formatLocaleTime(offer.candidateDepartureIst ?? '', language)} ${t('liveJourney.istLabel')}`,
+      }),
       [
-        { text: 'Keep Current Booking', style: 'cancel' },
+        { text: t('liveJourney.keepBooking'), style: 'cancel' },
         {
-          text: 'Confirm Switch',
+          text: t('liveJourney.confirmSwitchAction'),
           onPress: () => {
             setRecoveryBusyId(offer.id);
             void acceptRecoveryOffer(offer.id)
               .then((nextB) => {
                 if (nextB) {
-                  Alert.alert('Rebooked Successfully', `New Ref: ${nextB.bookingRef} • Platform ${nextB.assignedPlatform}`);
+                  Alert.alert(
+                    t('liveJourney.rebookedTitle'),
+                    t('liveJourney.rebookedBody', {
+                      ref: nextB.bookingRef,
+                      platform: formatLocaleNumber(nextB.assignedPlatform, language),
+                    })
+                  );
                 }
               })
-              .catch((e) => Alert.alert('Recovery Failed', (e as Error).message))
+              .catch((e) => Alert.alert(t('liveJourney.recoveryFailed'), (e as Error).message))
               .finally(() => setRecoveryBusyId(null));
           },
         },
@@ -127,20 +150,23 @@ export const LiveJourneyScreen: React.FC = () => {
     setRecoveryBusyId(offer.id);
     try {
       await requestRecoveryAssistance(offer.id, activeBooking.id);
-      Alert.alert('Assistance Requested', 'Station staff and operations control have been notified.');
+      Alert.alert(
+        t('liveJourney.assistRequestedTitle'),
+        t('liveJourney.assistRequestedBody')
+      );
     } catch (e) {
-      Alert.alert('Request Failed', (e as Error).message);
+      Alert.alert(t('liveJourney.requestFailed'), (e as Error).message);
     } finally {
       setRecoveryBusyId(null);
     }
   };
 
   const readinessColors = (cat?: string) => {
-    if (cat === 'CRITICAL') return { c: COLORS.error, bg: COLORS.errorMuted };
+    if (cat === 'CRITICAL') return { c: COLORS.error, bg: COLORS.errorBackground };
     if (cat === 'AT_RISK' || cat === 'ATTENTION_REQUIRED') {
-      return { c: COLORS.warning, bg: COLORS.warningMuted };
+      return { c: COLORS.warning, bg: COLORS.warningBackground };
     }
-    return { c: COLORS.accent, bg: COLORS.accentMuted };
+    return { c: COLORS.success, bg: COLORS.successBackground };
   };
 
   const renderIntelligenceCards = () => {
@@ -151,41 +177,48 @@ export const LiveJourneyScreen: React.FC = () => {
     return (
       <>
         {!isOnline || pendingOfflineActionsCount > 0 ? (
-          <AppCard>
-            <Text style={styles.simSub}>
-              {dataFreshnessLabel}
-              {pendingOfflineActionsCount > 0
-                ? ` • ${pendingOfflineActionsCount} offline action(s) queued`
-                : ''}
-            </Text>
-          </AppCard>
+          <OfflineBannerCard
+            text={`${dataFreshnessLabel}${
+              pendingOfflineActionsCount > 0
+                ? ` • ${t('liveJourney.offlineActionsQueued', {
+                    count: formatLocaleNumber(pendingOfflineActionsCount, language),
+                  })}`
+                : ''
+            }`}
+          />
         ) : null}
 
         {orch ? (
           <AppCard highlighted>
             <View style={styles.telemetryTop}>
-              <Text style={styles.simTitle}>Journey Intelligence</Text>
+              <Text style={styles.simTitle}>{t('liveJourney.intelligenceTitle')}</Text>
               <StatusBadge
-                label={orch.readiness.category.replace(/_/g, ' ')}
+                label={t(`liveJourney.readiness.${orch.readiness.category}`, {
+                  defaultValue: orch.readiness.category.replace(/_/g, ' '),
+                })}
                 color={rc.c}
                 backgroundColor={rc.bg}
               />
             </View>
-            <Text style={[styles.simSub, { marginTop: 4 }]}>{orch.readiness.summary}</Text>
+            <Text style={[styles.simSub, { marginTop: SPACING.xs }]}>{orch.readiness.summary}</Text>
 
             {orch.primaryRecommendation ? (
-              <View style={[styles.metricBox, { width: '100%', marginTop: SPACING.md }]}>
+              <View style={styles.recBox}>
                 <Text style={styles.metricLabel}>
-                  NEXT BEST ACTION • {orch.primaryRecommendation.priority}
+                  {t('liveJourney.nextBestAction', {
+                    priority: t(`notifications.priorities.${orch.primaryRecommendation.priority}`, {
+                      defaultValue: orch.primaryRecommendation.priority,
+                    }),
+                  })}
                 </Text>
                 <Text style={styles.metricVal}>{orch.primaryRecommendation.title}</Text>
                 <Text style={styles.simSub}>{orch.primaryRecommendation.description}</Text>
-                <Text style={[styles.metricLabel, { marginTop: 4 }]}>
-                  Why: {orch.primaryRecommendation.reason}
+                <Text style={styles.recReason}>
+                  {t('liveJourney.whyLabel', { reason: orch.primaryRecommendation.reason })}
                 </Text>
                 <View style={[styles.btnRow, { marginTop: SPACING.sm }]}>
                   <AppButton
-                    title="Open Route"
+                    title={t('liveJourney.openRouteBtn')}
                     compact
                     style={styles.flex}
                     onPress={() =>
@@ -200,7 +233,7 @@ export const LiveJourneyScreen: React.FC = () => {
                     }
                   />
                   <AppButton
-                    title="Acknowledge"
+                    title={t('liveJourney.acknowledgeBtn')}
                     variant="secondary"
                     compact
                     style={styles.flex}
@@ -218,57 +251,70 @@ export const LiveJourneyScreen: React.FC = () => {
         ) : null}
 
         {activeOffers.length > 0 ? (
-          <AppCard style={{ borderColor: COLORS.warning }}>
-            <Text style={[styles.simTitle, { color: COLORS.warning }]}>
-              Journey Recovery Options ({activeOffers.length})
+          <AppCard style={styles.recoveryCard}>
+            <Text style={styles.recoveryTitle}>
+              {t('liveJourney.recoveryTitle', {
+                count: formatLocaleNumber(activeOffers.length, language),
+              })}
             </Text>
             <Text style={[styles.simSub, { marginBottom: SPACING.sm }]}>
-              Your reservation never changes without your explicit confirmation.
+              {t('liveJourney.recoveryDisclaimer')}
             </Text>
-            {activeOffers.slice(0, 3).map((offer) => (
-              <View
-                key={offer.id}
-                style={[styles.metricBox, { width: '100%', marginBottom: SPACING.sm }]}
-              >
-                <View style={styles.telemetryTop}>
-                  <Text style={styles.metricLabel}>
-                    {offer.disruptionType.replace(/_/g, ' ')} • SCORE {Math.round(offer.rankScore)}
-                  </Text>
-                  <StatusBadge
-                    label={
-                      offer.status === 'ASSISTANCE_REQUESTED'
-                        ? 'ASSISTANCE SENT'
-                        : offer.isSelfServiceConfirmable
-                          ? 'SELF-SERVICE'
-                          : 'OPERATOR ASSIST'
-                    }
-                    color={offer.isSelfServiceConfirmable ? COLORS.accent : COLORS.warning}
-                    backgroundColor={
-                      offer.isSelfServiceConfirmable ? COLORS.accentMuted : COLORS.warningMuted
-                    }
-                  />
-                </View>
-                <Text style={styles.metricVal}>{offer.title}</Text>
-                <Text style={styles.simSub}>{offer.description}</Text>
+            {activeOffers.slice(0, 3).map((offer) => {
+              const deltaText =
+                offer.fareDeltaInr >= 0
+                  ? `+${formatCurrencyInr(offer.fareDeltaInr, language)}`
+                  : `-${formatCurrencyInr(Math.abs(offer.fareDeltaInr), language)}`;
+              return (
+                <View key={offer.id} style={styles.recBox}>
+                  <View style={styles.telemetryTop}>
+                    <Text style={[styles.metricLabel, styles.flex]}>
+                      {t('liveJourney.scoreLabel', {
+                        type: t(`liveJourney.disruptionTypes.${offer.disruptionType}`, {
+                          defaultValue: offer.disruptionType.replace(/_/g, ' '),
+                        }),
+                        score: formatLocaleNumber(Math.round(offer.rankScore), language),
+                      })}
+                    </Text>
+                    <StatusBadge
+                      label={
+                        offer.status === 'ASSISTANCE_REQUESTED'
+                          ? t('liveJourney.assistanceSent')
+                          : offer.isSelfServiceConfirmable
+                            ? t('liveJourney.selfService')
+                            : t('liveJourney.operatorAssist')
+                      }
+                      color={offer.isSelfServiceConfirmable ? COLORS.primary : COLORS.warning}
+                      backgroundColor={
+                        offer.isSelfServiceConfirmable ? COLORS.surfaceTint : COLORS.warningBackground
+                      }
+                    />
+                  </View>
+                  <Text style={styles.metricVal}>{offer.title}</Text>
+                  <Text style={styles.simSub}>{offer.description}</Text>
 
-                {offer.isSelfServiceConfirmable && offer.status === 'OFFERED' ? (
-                  <AppButton
-                    title={`Confirm Switch to #${offer.candidateTrainNumber} (${offer.fareDeltaInr >= 0 ? `+₹${offer.fareDeltaInr}` : `-₹${Math.abs(offer.fareDeltaInr)}`})`}
-                    compact
-                    loading={recoveryBusyId === offer.id}
-                    onPress={() => handleAcceptRecovery(offer)}
-                  />
-                ) : offer.requiresOperatorAssistance && offer.status === 'OFFERED' ? (
-                  <AppButton
-                    title="Request Station Assistance"
-                    variant="secondary"
-                    compact
-                    loading={recoveryBusyId === offer.id}
-                    onPress={() => void handleRequestAssist(offer)}
-                  />
-                ) : null}
-              </View>
-            ))}
+                  {offer.isSelfServiceConfirmable && offer.status === 'OFFERED' ? (
+                    <AppButton
+                      title={t('liveJourney.confirmSwitchBtn', {
+                        number: localizeDigits(offer.candidateTrainNumber ?? '', language),
+                        delta: deltaText,
+                      })}
+                      compact
+                      loading={recoveryBusyId === offer.id}
+                      onPress={() => handleAcceptRecovery(offer)}
+                    />
+                  ) : offer.requiresOperatorAssistance && offer.status === 'OFFERED' ? (
+                    <AppButton
+                      title={t('liveJourney.requestAssistBtn')}
+                      variant="secondary"
+                      compact
+                      loading={recoveryBusyId === offer.id}
+                      onPress={() => void handleRequestAssist(offer)}
+                    />
+                  ) : null}
+                </View>
+              );
+            })}
           </AppCard>
         ) : null}
       </>
@@ -281,15 +327,14 @@ export const LiveJourneyScreen: React.FC = () => {
         title={t('liveJourney.title')}
         subtitle={t('liveJourney.telemetrySub')}
       >
-        <AppCard style={styles.lockCard}>
-          <Ionicons name="train-outline" size={44} color={COLORS.textMuted} />
-          <Text style={styles.lockTitle}>{t('liveJourney.noBookingTitle')}</Text>
-          <Text style={styles.lockBody}>{t('liveJourney.noBookingBody')}</Text>
-          <AppButton
-            title={t('liveJourney.planJourneyBtn')}
-            onPress={() => navigation.navigate('HomeTab')}
-          />
-        </AppCard>
+        <EmptyStateCard
+          icon="train"
+          showIllustration
+          title={t('liveJourney.noBookingTitle')}
+          body={t('liveJourney.noBookingBody')}
+          actionLabel={t('liveJourney.planJourneyBtn')}
+          onAction={() => navigation.navigate('HomeTab')}
+        />
       </ScreenContainer>
     );
   }
@@ -301,11 +346,13 @@ export const LiveJourneyScreen: React.FC = () => {
     return (
       <ScreenContainer
         title={t('liveJourney.title')}
-        subtitle={`${t('home.trainPrefix', { number: activeBooking.trainNumber })} • ${activeBooking.origin.code} → ${activeBooking.destination.code}`}
+        subtitle={`${t('home.trainPrefix', {
+          number: localizeDigits(activeBooking.trainNumber, language),
+        })} • ${activeBooking.origin.code} → ${activeBooking.destination.code}`}
       >
-        <AppCard highlighted style={styles.lockCard}>
+        <AppCard elevated style={styles.lockCard}>
           <View style={styles.lockIconCircle}>
-            <Ionicons name="lock-closed" size={28} color={COLORS.warning} />
+            <AppIcon name="lock" size={26} color={COLORS.warning} />
           </View>
           <StatusBadge
             label={t('liveJourney.statusBadge', { label: meta.label })}
@@ -315,25 +362,27 @@ export const LiveJourneyScreen: React.FC = () => {
           <Text style={styles.lockTitle}>{t('liveJourney.lockedTitle')}</Text>
           <Text style={styles.lockBody}>
             {t('liveJourney.lockedBody', {
-              platform: activeBooking.assignedPlatform,
+              platform: formatLocaleNumber(activeBooking.assignedPlatform, language),
               gate: activeBooking.boardingGate,
             })}
           </Text>
-          <AppButton
-            title={t('liveJourney.showQrBtn')}
-            onPress={() =>
-              navigation.navigate('QrTicket', { bookingId: activeBooking.id })
-            }
-            icon={<Ionicons name="qr-code-outline" size={18} color={COLORS.bg} />}
-          />
-          <AppButton
-            title={t('liveJourney.platformStatusBtn')}
-            variant="secondary"
-            onPress={() =>
-              navigation.navigate('PlatformBoarding', { bookingId: activeBooking.id })
-            }
-            icon={<Ionicons name="enter-outline" size={18} color={COLORS.accent} />}
-          />
+          <View style={styles.lockActions}>
+            <AppButton
+              title={t('liveJourney.showQrBtn')}
+              onPress={() =>
+                navigation.navigate('QrTicket', { bookingId: activeBooking.id })
+              }
+              icon={<AppIcon name="qr-code" size={18} color={COLORS.white} />}
+            />
+            <AppButton
+              title={t('liveJourney.platformStatusBtn')}
+              variant="secondary"
+              onPress={() =>
+                navigation.navigate('PlatformBoarding', { bookingId: activeBooking.id })
+              }
+              icon={<AppIcon name="log-in" size={18} color={COLORS.primary} />}
+            />
+          </View>
         </AppCard>
         {renderIntelligenceCards()}
       </ScreenContainer>
@@ -347,10 +396,13 @@ export const LiveJourneyScreen: React.FC = () => {
   return (
     <ScreenContainer
       title={t('liveJourney.title')}
-      subtitle={`${t('home.trainPrefix', { number: activeBooking.trainNumber })} • ${activeBooking.trainName}`}
+      subtitle={`${t('home.trainPrefix', {
+        number: localizeDigits(activeBooking.trainNumber, language),
+      })} • ${activeBooking.trainName}`}
     >
       {/* Primary Live Telemetry Card */}
-      <AppCard elevated highlighted style={styles.telemetryCard}>
+      <AppCard elevated style={styles.telemetryCard}>
+        <BrandGradientBar height={4} style={styles.cardTopAccent} />
         <View style={styles.telemetryTop}>
           <StatusBadge
             label={
@@ -360,29 +412,38 @@ export const LiveJourneyScreen: React.FC = () => {
                 ? t('liveJourney.approachingBadge')
                 : t('liveJourney.onboardBadge')
             }
+            color={COLORS.success}
+            backgroundColor={COLORS.successBackground}
             pulse={activeBooking.journeyState !== 'COMPLETED'}
           />
           <StatusBadge
             label={
               isDelayed
-                ? t('liveJourney.delayBadge', { mins: sim?.delayMinutes })
+                ? t('liveJourney.delayBadge', {
+                    mins: formatLocaleNumber(sim?.delayMinutes ?? 0, language),
+                  })
                 : t('liveJourney.onTimeBadge')
             }
-            color={isDelayed ? COLORS.warning : COLORS.accent}
-            backgroundColor={isDelayed ? COLORS.warningMuted : COLORS.accentMuted}
+            color={isDelayed ? COLORS.warning : COLORS.primary}
+            backgroundColor={isDelayed ? COLORS.warningBackground : COLORS.surfaceTint}
           />
         </View>
 
         <View style={styles.speedRow}>
           <View>
-            <Text style={styles.speedValue}>{sim?.currentSpeedKmh ?? 0}</Text>
+            <Text style={styles.speedValue}>
+              {formatLocaleNumber(sim?.currentSpeedKmh ?? 0, language)}
+            </Text>
             <Text style={styles.speedUnit}>{t('liveJourney.speedUnit')}</Text>
           </View>
           <View style={styles.rightAlign}>
             <Text style={styles.etaValue}>
               {activeBooking.journeyState === 'COMPLETED'
                 ? t('liveJourney.arrivedText')
-                : `${Math.max(1, Math.round(sim?.etaDestinationMin ?? 0))} ${t('common.min')}`}
+                : `${formatLocaleNumber(
+                    Math.max(1, Math.round(sim?.etaDestinationMin ?? 0)),
+                    language
+                  )} ${t('common.min')}`}
             </Text>
             <Text style={styles.speedUnit}>
               {t('liveJourney.etaUnit', { code: activeBooking.destination.code })}
@@ -395,14 +456,18 @@ export const LiveJourneyScreen: React.FC = () => {
           <View style={styles.trackLabels}>
             <Text style={styles.trackEndpoint}>{activeBooking.origin.code}</Text>
             <Text style={styles.trackMid}>
-              {sim?.currentKm.toFixed(1) ?? '0.0'} {t('common.km')} • {progressPct}%
+              {formatLocaleNumber(sim?.currentKm ?? 0, language, {
+                minimumFractionDigits: 1,
+                maximumFractionDigits: 1,
+              })}{' '}
+              {t('common.km')} • {formatLocaleNumber(progressPct, language)}%
             </Text>
             <Text style={styles.trackEndpoint}>{activeBooking.destination.code}</Text>
           </View>
           <View style={styles.trackRail}>
             <Animated.View style={[styles.trackFill, progressFillStyle]}>
               <View style={styles.trainBeacon}>
-                <Ionicons name="flash" size={11} color={COLORS.bg} />
+                <AppIcon name="zap" size={11} color={COLORS.primary} />
               </View>
             </Animated.View>
           </View>
@@ -418,24 +483,34 @@ export const LiveJourneyScreen: React.FC = () => {
             <Text style={styles.metricLabel}>{t('liveJourney.nextStation')}</Text>
             <Text style={styles.metricValAccent}>
               {sim?.nextStationCode ?? activeBooking.destination.code} (
-              {Math.round(sim?.etaNextStationMin ?? 0)}
+              {formatLocaleNumber(Math.round(sim?.etaNextStationMin ?? 0), language)}
               {t('common.minShort')})
             </Text>
           </View>
           <View style={styles.metricBox}>
             <Text style={styles.metricLabel}>{t('liveJourney.coachSeat')}</Text>
             <Text style={styles.metricVal}>
-              {firstPax ? `${firstPax.coachCode} • ${firstPax.seatNumber}` : t('liveJourney.assigned')}
+              {firstPax
+                ? `${firstPax.coachCode} • ${localizeDigits(firstPax.seatNumber, language)}`
+                : t('liveJourney.assigned')}
             </Text>
           </View>
           <View style={styles.metricBox}>
             <Text style={styles.metricLabel}>{t('liveJourney.simClock')}</Text>
             <Text style={styles.metricVal}>
               {simulationClock
-                ? `${formatClockIst(simulationClock.simMinutesSinceMidnight)} • ${
-                    simulationClock.speedMultiplier
-                  }×${simulationClock.isRunning || sim?.isRunning ? '' : ' (Paused)'}`
-                : t('liveJourney.accelerated', { mult: sim?.speedMultiplier ?? 120 })}
+                ? `${formatClockIst(
+                    simulationClock.simMinutesSinceMidnight,
+                    language,
+                    t('liveJourney.istLabel')
+                  )} • ${formatLocaleNumber(simulationClock.speedMultiplier, language)}×${
+                    simulationClock.isRunning || sim?.isRunning
+                      ? ''
+                      : ` (${t('liveJourney.pausedTag')})`
+                  }`
+                : t('liveJourney.accelerated', {
+                    mult: formatLocaleNumber(sim?.speedMultiplier ?? 120, language),
+                  })}
             </Text>
           </View>
         </View>
@@ -469,19 +544,19 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   lockCard: {
     alignItems: 'center',
-    paddingVertical: SPACING.xxxl,
+    paddingVertical: SPACING.xxl,
     gap: SPACING.md,
   },
   lockIconCircle: {
     width: 60,
     height: 60,
     borderRadius: 30,
-    backgroundColor: COLORS.warningMuted,
+    backgroundColor: COLORS.warningBackground,
     alignItems: 'center',
     justifyContent: 'center',
   },
   lockTitle: {
-    ...TYPOGRAPHY.h2,
+    ...TYPOGRAPHY.sectionHeading,
     color: COLORS.textPrimary,
     textAlign: 'center',
   },
@@ -490,12 +565,24 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     textAlign: 'center',
   },
+  lockActions: {
+    width: '100%',
+    gap: SPACING.sm,
+    marginTop: SPACING.xs,
+  },
   telemetryCard: {
     gap: SPACING.lg,
+    overflow: 'hidden',
+  },
+  cardTopAccent: {
+    marginTop: -SPACING.lg,
+    marginHorizontal: -SPACING.lg,
+    width: undefined,
   },
   telemetryTop: {
     flexDirection: 'row',
     justifyContent: 'space-between',
+    alignItems: 'center',
     gap: SPACING.sm,
   },
   speedRow: {
@@ -504,20 +591,21 @@ const styles = StyleSheet.create({
     alignItems: 'flex-end',
   },
   speedValue: {
+    fontFamily: FONT_FAMILIES.headingExtraBold,
     fontSize: 42,
-    fontWeight: '800',
-    color: COLORS.accent,
+    color: COLORS.primary,
     lineHeight: 46,
   },
   etaValue: {
+    fontFamily: FONT_FAMILIES.headingBold,
     fontSize: 28,
-    fontWeight: '700',
     color: COLORS.textPrimary,
     lineHeight: 34,
   },
   speedUnit: {
-    ...TYPOGRAPHY.micro,
+    ...TYPOGRAPHY.captionMedium,
     color: COLORS.textSecondary,
+    fontWeight: '600',
   },
   rightAlign: {
     alignItems: 'flex-end',
@@ -530,36 +618,37 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   trackEndpoint: {
-    ...TYPOGRAPHY.h3,
+    ...TYPOGRAPHY.label,
     color: COLORS.textPrimary,
   },
   trackMid: {
-    ...TYPOGRAPHY.caption,
-    color: COLORS.accent,
+    ...TYPOGRAPHY.captionMedium,
+    color: COLORS.primary,
+    fontWeight: '600',
   },
   trackRail: {
     height: 12,
     borderRadius: 6,
-    backgroundColor: COLORS.bgSecondary,
+    backgroundColor: COLORS.surfaceTint,
     borderWidth: 1,
-    borderColor: COLORS.border,
+    borderColor: '#D6CCF9',
     overflow: 'visible',
     justifyContent: 'center',
   },
   trackFill: {
     height: 10,
     borderRadius: 5,
-    backgroundColor: COLORS.accent,
+    backgroundColor: COLORS.primary,
     justifyContent: 'center',
     alignItems: 'flex-end',
   },
   trainBeacon: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
     backgroundColor: COLORS.white,
     borderWidth: 2,
-    borderColor: COLORS.accent,
+    borderColor: COLORS.primary,
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: -6,
@@ -571,25 +660,45 @@ const styles = StyleSheet.create({
   },
   metricBox: {
     width: '48%',
-    backgroundColor: COLORS.bgSecondary,
+    backgroundColor: COLORS.surfaceSecondary,
     borderRadius: RADII.md,
+    borderWidth: 1,
+    borderColor: COLORS.border,
     padding: SPACING.md,
     gap: 3,
   },
+  recBox: {
+    width: '100%',
+    backgroundColor: COLORS.surfaceSecondary,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: SPACING.md,
+    gap: SPACING.xs,
+    marginTop: SPACING.md,
+  },
+  recReason: {
+    ...TYPOGRAPHY.captionMedium,
+    color: COLORS.primary,
+    marginTop: 2,
+  },
   metricLabel: {
-    ...TYPOGRAPHY.micro,
-    color: COLORS.textMuted,
+    ...TYPOGRAPHY.captionMedium,
+    color: COLORS.textSecondary,
+    fontWeight: '600',
   },
   metricVal: {
-    ...TYPOGRAPHY.h3,
+    ...TYPOGRAPHY.cardTitle,
     color: COLORS.textPrimary,
+    fontSize: 15,
   },
   metricValAccent: {
-    ...TYPOGRAPHY.h3,
-    color: COLORS.accent,
+    ...TYPOGRAPHY.cardTitle,
+    color: COLORS.primary,
+    fontSize: 15,
   },
   cardHeading: {
-    ...TYPOGRAPHY.h3,
+    ...TYPOGRAPHY.sectionHeading,
     color: COLORS.textPrimary,
     marginBottom: SPACING.md,
   },
@@ -605,32 +714,25 @@ const styles = StyleSheet.create({
     width: 12,
     height: 12,
     borderRadius: 6,
-    backgroundColor: COLORS.bgSecondary,
+    backgroundColor: COLORS.surfaceSecondary,
     borderWidth: 2,
     borderColor: COLORS.border,
   },
   stageDotActive: {
-    backgroundColor: COLORS.accent,
-    borderColor: COLORS.accent,
+    backgroundColor: COLORS.primary,
+    borderColor: COLORS.primary,
   },
   stageLabel: {
-    fontSize: 10,
-    color: COLORS.textMuted,
+    fontFamily: FONT_FAMILIES.bodyMedium,
+    fontSize: 11,
+    color: COLORS.textSecondary,
   },
   stageLabelActive: {
-    color: COLORS.accent,
-    fontWeight: '700',
-  },
-  simCard: {
-    gap: SPACING.md,
-  },
-  simHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+    color: COLORS.primary,
+    fontFamily: FONT_FAMILIES.bodyBold,
   },
   simTitle: {
-    ...TYPOGRAPHY.h3,
+    ...TYPOGRAPHY.sectionHeading,
     color: COLORS.textPrimary,
   },
   simSub: {
@@ -641,29 +743,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: SPACING.sm,
   },
-  speedChips: {
-    flexDirection: 'row',
-    gap: SPACING.sm,
+  recoveryCard: {
+    borderColor: '#FDE68A',
+    backgroundColor: '#FFFDF7',
   },
-  speedChip: {
-    flex: 1,
-    paddingVertical: SPACING.sm,
-    borderRadius: RADII.sm,
-    backgroundColor: COLORS.bgSecondary,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    alignItems: 'center',
-  },
-  speedChipActive: {
-    borderColor: COLORS.accent,
-    backgroundColor: COLORS.accentMuted,
-  },
-  speedChipText: {
-    ...TYPOGRAPHY.caption,
-    color: COLORS.textSecondary,
-  },
-  speedChipTextActive: {
-    color: COLORS.accent,
-    fontWeight: '700',
+  recoveryTitle: {
+    ...TYPOGRAPHY.sectionHeading,
+    color: COLORS.warning,
   },
 });

@@ -1,4 +1,3 @@
-import { Ionicons } from '@expo/vector-icons';
 import type {
   PassengerCheckpoint,
   StationNavigationRouteResponse,
@@ -11,7 +10,9 @@ import { Alert, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import Svg, { Circle, Line, Rect, Text as SvgText } from 'react-native-svg';
 import { AppButton } from '../components/AppButton';
 import { AppCard } from '../components/AppCard';
+import { AppIcon } from '../components/AppIcon';
 import { ScreenContainer } from '../components/ScreenContainer';
+import { OfflineBannerCard } from '../components/StateFeedbackCard';
 import { StationPickerModal } from '../components/StationPickerModal';
 import { StatusBadge } from '../components/StatusBadge';
 import { getStationLocalizedName } from '../constants/stations';
@@ -22,8 +23,13 @@ import {
 } from '../i18n/stationContent';
 import { MainTabParamList } from '../navigation/types';
 import { apiClient } from '../services/apiClient';
+import {
+  hasSeenLocationOnboarding,
+  markLocationOnboardingSkipped,
+  openSystemAppSettings,
+} from '../services/devicePermissions';
 import { computeOfflineStationRoute } from '../services/offlineStationRouter';
-import { COLORS, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { COLORS, FONT_FAMILIES, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
 import { Station } from '../types/models';
 
 const CHECKPOINT_CHOICES: Array<{ key: Exclude<PassengerCheckpoint, 'NONE'>; label: string }> = [
@@ -50,7 +56,21 @@ export const StationNavigationScreen: React.FC = () => {
     updatePreferences,
     updateCheckpoint,
     refreshBookings,
+    locationPermission,
+    requestDeviceLocationPermission,
   } = useApp();
+
+  const [showLocationPrimer, setShowLocationPrimer] = useState(false);
+
+  useEffect(() => {
+    void hasSeenLocationOnboarding().then((seen) => {
+      if (!seen && locationPermission.status !== 'granted' && locationPermission.status !== 'unavailable') {
+        setShowLocationPrimer(true);
+      } else {
+        setShowLocationPrimer(false);
+      }
+    });
+  }, [locationPermission.status]);
 
   const initialCode = route.params?.stationCode || activeBooking?.origin.code || 'MUM';
   const [stationCode, setStationCode] = useState(initialCode);
@@ -237,30 +257,76 @@ export const StationNavigationScreen: React.FC = () => {
         platform: targetPlatform,
       })}
       rightAction={
-        <Pressable onPress={() => setPickerVisible(true)} style={styles.switchBtn}>
-          <Ionicons name="swap-horizontal" size={16} color={COLORS.accent} />
+        <Pressable
+          onPress={() => setPickerVisible(true)}
+          style={({ pressed }) => [styles.switchBtn, pressed && styles.switchBtnPressed]}
+          accessibilityRole="button"
+          accessibilityLabel={t('stationNav.pickerTitle')}
+        >
+          <AppIcon name="swap-horizontal" size={16} color={COLORS.primary} />
           <Text style={styles.switchBtnText}>{station.code}</Text>
         </Pressable>
       }
     >
       {/* Explicit Illustrative Layout & Offline Provenance Notice */}
-      <View style={styles.protoBanner}>
-        <Ionicons name="information-circle-outline" size={16} color={COLORS.warning} />
-        <Text style={styles.protoText}>
-          {usingCachedNav || !isOnline
+      <OfflineBannerCard
+        tone="warning"
+        text={
+          usingCachedNav || !isOnline
             ? `Illustrative Station Map (Offline Cached · ${dataFreshnessLabel}) • Manual checkpoint progression`
-            : `${t('stationNav.protoNotice')} · Manual checkpoint progression (no fake GPS)`}
-        </Text>
-      </View>
+            : `${t('stationNav.protoNotice')} · Manual checkpoint progression (no fake GPS)`
+        }
+      />
 
       {navRoute?.reroutedDueToClosure ? (
-        <View style={styles.protoBanner}>
-          <Ionicons name="git-branch-outline" size={16} color={COLORS.info} />
-          <Text style={styles.protoText}>
-            Rerouted around temporarily closed corridor segment(s):{' '}
-            {navRoute.closedEdgesEncountered.join(', ')}
+        <OfflineBannerCard
+          tone="info"
+          text={`Rerouted around temporarily closed corridor segment(s): ${navRoute.closedEdgesEncountered.join(', ')}`}
+        />
+      ) : null}
+
+      {showLocationPrimer ? (
+        <AppCard>
+          <View style={styles.seqHeader}>
+            <Text style={styles.seqTitle}>Station Location Access</Text>
+            <StatusBadge
+              label={locationPermission.status === 'denied' ? 'Denied' : 'Not Requested'}
+              color={COLORS.warning}
+              backgroundColor={COLORS.warningBackground}
+            />
+          </View>
+          <Text style={styles.routePrompt}>
+            Allow foreground location to highlight nearby MAHSR stations and terminal navigation cues. Ticket booking and indoor step-by-step routing remain usable if declined.
           </Text>
-        </View>
+          <View style={{ flexDirection: 'row', gap: SPACING.sm, marginTop: SPACING.sm }}>
+            {locationPermission.status === 'denied' && !locationPermission.canAskAgain ? (
+              <AppButton
+                title="Open Android Settings"
+                compact
+                style={{ flex: 1 }}
+                onPress={() => void openSystemAppSettings()}
+              />
+            ) : (
+              <AppButton
+                title="Allow Location"
+                compact
+                style={{ flex: 1 }}
+                onPress={() => {
+                  void requestDeviceLocationPermission().then(() => setShowLocationPrimer(false));
+                }}
+              />
+            )}
+            <AppButton
+              title="Maybe Later"
+              variant="ghost"
+              compact
+              style={{ flex: 1 }}
+              onPress={() => {
+                void markLocationOnboardingSkipped().then(() => setShowLocationPrimer(false));
+              }}
+            />
+          </View>
+        </AppCard>
       ) : null}
 
       {/* Manual Checkpoint & Dynamic Dijkstra Route Card */}
@@ -268,6 +334,10 @@ export const StationNavigationScreen: React.FC = () => {
         <View style={styles.seqHeader}>
           <Text style={styles.seqTitle}>{t('stationNav.wayfindingTitle')}</Text>
           <StatusBadge
+            color={navRoute?.reachable === false ? COLORS.error : COLORS.primary}
+            backgroundColor={
+              navRoute?.reachable === false ? COLORS.errorBackground : COLORS.surfaceTint
+            }
             label={
               navRoute?.reachable === false
                 ? 'Route Blocked'
@@ -281,7 +351,7 @@ export const StationNavigationScreen: React.FC = () => {
           />
         </View>
 
-        <Text style={[styles.detailSub, { marginTop: 6 }]}>
+        <Text style={styles.routePrompt}>
           Select your current station checkpoint to calculate shortest {stepFreeOnly ? 'step-free ' : ''}route to{' '}
           {firstPax ? `Coach ${firstPax.coachCode} (PF ${targetPlatform})` : `Platform ${targetPlatform}`}:
         </Text>
@@ -293,8 +363,11 @@ export const StationNavigationScreen: React.FC = () => {
               <Pressable
                 key={cp.key}
                 onPress={() => void handleSelectCheckpoint(cp.key)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isCurrent }}
                 style={[styles.stepPill, isCurrent && styles.stepPillCurrent]}
               >
+                {isCurrent ? <AppIcon name="check" size={12} color={COLORS.primary} /> : null}
                 <Text style={[styles.stepPillText, isCurrent && styles.stepPillTextActive]}>
                   {cp.label}
                 </Text>
@@ -304,7 +377,7 @@ export const StationNavigationScreen: React.FC = () => {
         </View>
 
         {navRoute && !navRoute.reachable ? (
-          <View style={styles.instructionBox}>
+          <View style={[styles.instructionBox, styles.instructionBoxError]}>
             <Text style={[styles.instructionTitle, { color: COLORS.error }]}>
               Destination Currently Unreachable
             </Text>
@@ -367,8 +440,17 @@ export const StationNavigationScreen: React.FC = () => {
 
         <View style={styles.svgBox}>
           <Svg width="100%" height={205} viewBox="0 0 740 340">
-            <Rect x={14} y={14} width={712} height={312} rx={12} fill="#101C2A" stroke="#253D52" strokeWidth={2} />
-            <SvgText x={28} y={38} fill="#9AAAB8" fontSize={14} fontWeight="bold">
+            <Rect
+              x={14}
+              y={14}
+              width={712}
+              height={312}
+              rx={12}
+              fill="#F5F5FA"
+              stroke="#E5E7EF"
+              strokeWidth={2}
+            />
+            <SvgText x={28} y={38} fill="#5F647D" fontSize={13} fontWeight="bold">
               {`${station.code} ILLUSTRATIVE GRAPH • PF ${targetPlatform} (${targetGate})${firstPax ? ` • COACH ${firstPax.coachCode}` : ''}`}
             </SvgText>
 
@@ -386,7 +468,7 @@ export const StationNavigationScreen: React.FC = () => {
                     y1={fn.y}
                     x2={tn.x}
                     y2={tn.y}
-                    stroke={edge.isTemporarilyClosed || !edge.isOperational ? '#E74C3C' : '#263D52'}
+                    stroke={edge.isTemporarilyClosed || !edge.isOperational ? '#B91C1C' : '#CBD5E1'}
                     strokeWidth={edge.isTemporarilyClosed ? 3 : 1.5}
                     strokeDasharray={edge.isTemporarilyClosed ? '5,4' : undefined}
                   />
@@ -404,7 +486,7 @@ export const StationNavigationScreen: React.FC = () => {
                   y1={pt.y}
                   x2={nxt.x}
                   y2={nxt.y}
-                  stroke={isDone ? '#69D6B0' : '#5AB2F7'}
+                  stroke={isDone ? '#166534' : '#3045EE'}
                   strokeWidth={4}
                   strokeDasharray={stepFreeOnly ? '6,4' : undefined}
                 />
@@ -420,14 +502,14 @@ export const StationNavigationScreen: React.FC = () => {
                     cx={pt.x}
                     cy={pt.y}
                     r={isCurrent ? 11 : 7}
-                    fill={isCurrent ? '#69D6B0' : isDest ? '#F5B041' : '#203448'}
-                    stroke="#FFFFFF"
-                    strokeWidth={isCurrent ? 2.5 : 1}
+                    fill={isCurrent ? '#30229E' : isDest ? '#00CFE8' : '#FFFFFF'}
+                    stroke={isCurrent ? '#FFFFFF' : '#30229E'}
+                    strokeWidth={isCurrent ? 2.5 : 2}
                   />
                   <SvgText
                     x={pt.x}
                     y={pt.y + 22}
-                    fill={isCurrent ? '#69D6B0' : '#CBD5E1'}
+                    fill={isCurrent ? '#30229E' : '#101035'}
                     fontSize={10}
                     fontWeight="bold"
                     textAnchor="middle"
@@ -448,8 +530,8 @@ export const StationNavigationScreen: React.FC = () => {
           <Switch
             value={stepFreeOnly}
             onValueChange={(v) => void handleToggleAccessible(v)}
-            trackColor={{ false: COLORS.border, true: COLORS.accentMuted }}
-            thumbColor={stepFreeOnly ? COLORS.accent : COLORS.textSecondary}
+            trackColor={{ false: COLORS.border, true: COLORS.surfaceTint }}
+            thumbColor={stepFreeOnly ? COLORS.primary : COLORS.controlBorder}
           />
         </View>
       </AppCard>
@@ -458,7 +540,9 @@ export const StationNavigationScreen: React.FC = () => {
       <AppCard>
         <Text style={styles.cardHeading}>{t('stationNav.parkingTitle')}</Text>
         <View style={styles.detailBlock}>
-          <Ionicons name="car-outline" size={18} color={COLORS.accent} />
+          <View style={styles.detailIconWrap}>
+            <AppIcon name="car" size={18} color={COLORS.primary} />
+          </View>
           <View style={styles.flex}>
             <Text style={styles.detailTitle}>{localizedStation.parkingLevels}</Text>
             <Text style={styles.detailSub}>
@@ -471,7 +555,9 @@ export const StationNavigationScreen: React.FC = () => {
           </View>
         </View>
         <View style={styles.detailBlock}>
-          <Ionicons name="subway-outline" size={18} color={COLORS.info} />
+          <View style={styles.detailIconWrap}>
+            <AppIcon name="train" size={18} color={COLORS.info} />
+          </View>
           <View style={styles.flex}>
             <Text style={styles.detailTitle}>{localizedStation.taxiBay}</Text>
             <Text style={styles.detailSub}>
@@ -484,10 +570,16 @@ export const StationNavigationScreen: React.FC = () => {
       {station.facilities?.length > 0 ? (
         <AppCard>
           <Text style={styles.cardHeading}>{t('stationNav.facilitiesTitle')}</Text>
-          {station.facilities.map((f) => {
+          {station.facilities.map((f, idx) => {
             const locFac = localizedStation.facilities[f.id];
             return (
-              <View key={f.id} style={styles.facRow}>
+              <View
+                key={f.id}
+                style={[
+                  styles.facRow,
+                  idx === station.facilities.length - 1 && styles.facRowLast,
+                ]}
+              >
                 <View style={styles.flex}>
                   <Text style={styles.facName}>{locFac?.name ?? f.name}</Text>
                   <Text style={styles.facMeta}>
@@ -495,7 +587,7 @@ export const StationNavigationScreen: React.FC = () => {
                   </Text>
                 </View>
                 {f.accessible ? (
-                  <Ionicons name="accessibility" size={16} color={COLORS.info} />
+                  <AppIcon name="accessibility" size={18} color={COLORS.info} />
                 ) : null}
               </View>
             );
@@ -512,7 +604,7 @@ export const StationNavigationScreen: React.FC = () => {
         variant={activeBooking?.assistanceRequested ? 'secondary' : 'ghost'}
         onPress={() => void handleRequestAssistance()}
         loading={assisting}
-        icon={<Ionicons name="accessibility-outline" size={18} color={COLORS.accent} />}
+        icon={<AppIcon name="accessibility" size={18} color={COLORS.primary} />}
       />
 
       <StationPickerModal
@@ -533,86 +625,89 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    minHeight: 44,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm,
     borderRadius: RADII.pill,
-    backgroundColor: COLORS.bgSecondary,
+    backgroundColor: COLORS.surfaceTint,
     borderWidth: 1,
-    borderColor: COLORS.accentBorder,
+    borderColor: COLORS.primary,
+  },
+  switchBtnPressed: {
+    backgroundColor: '#DDD6FE',
   },
   switchBtnText: {
-    ...TYPOGRAPHY.caption,
-    color: COLORS.accent,
-    fontWeight: '700',
-  },
-  protoBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.sm,
-    backgroundColor: COLORS.warningMuted,
-    borderRadius: RADII.md,
-    borderWidth: 1,
-    borderColor: 'rgba(245,176,65,0.4)',
-    padding: SPACING.md,
-  },
-  protoText: {
-    flex: 1,
-    ...TYPOGRAPHY.caption,
-    color: COLORS.warning,
+    ...TYPOGRAPHY.label,
+    color: COLORS.primary,
   },
   seqHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: SPACING.sm,
   },
   seqTitle: {
-    ...TYPOGRAPHY.h3,
+    ...TYPOGRAPHY.cardTitle,
     color: COLORS.textPrimary,
+    flex: 1,
+  },
+  routePrompt: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+    marginTop: SPACING.sm,
   },
   stepperRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 6,
+    gap: SPACING.xs + 2,
     marginTop: SPACING.md,
   },
   stepPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: 6,
-    backgroundColor: COLORS.bgSecondary,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    minHeight: 36,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: RADII.sm,
+    backgroundColor: COLORS.surfaceSecondary,
     borderWidth: 1,
     borderColor: COLORS.border,
   },
   stepPillCurrent: {
-    backgroundColor: COLORS.accent,
-    borderColor: COLORS.accent,
-  },
-  stepPillDone: {
-    backgroundColor: COLORS.accentMuted,
-    borderColor: COLORS.accentBorder,
+    backgroundColor: COLORS.surfaceTint,
+    borderColor: COLORS.primary,
+    borderWidth: 1.5,
   },
   stepPillText: {
-    fontSize: 10,
-    fontWeight: '700',
+    fontFamily: FONT_FAMILIES.bodySemiBold,
+    fontSize: 12,
     color: COLORS.textSecondary,
   },
   stepPillTextActive: {
-    color: COLORS.bg,
+    color: COLORS.primary,
   },
   instructionBox: {
-    backgroundColor: COLORS.bgSecondary,
+    backgroundColor: COLORS.surfaceSecondary,
     borderRadius: RADII.md,
+    borderWidth: 1,
+    borderColor: COLORS.border,
     padding: SPACING.md,
     marginTop: SPACING.md,
     gap: 4,
   },
+  instructionBoxError: {
+    backgroundColor: COLORS.errorBackground,
+    borderColor: '#FECACA',
+  },
   instructionTitle: {
-    ...TYPOGRAPHY.h3,
-    color: COLORS.accent,
+    ...TYPOGRAPHY.label,
+    color: COLORS.primary,
   },
   instructionBody: {
     ...TYPOGRAPHY.body,
     color: COLORS.textPrimary,
+    fontSize: 15,
   },
   navBtnRow: {
     flexDirection: 'row',
@@ -626,20 +721,21 @@ const styles = StyleSheet.create({
     marginBottom: SPACING.sm,
   },
   cardHeading: {
-    ...TYPOGRAPHY.h3,
+    ...TYPOGRAPHY.sectionHeading,
     color: COLORS.textPrimary,
-    marginBottom: SPACING.sm,
+    marginBottom: SPACING.xs,
   },
   mapMeta: {
-    ...TYPOGRAPHY.caption,
-    color: COLORS.accent,
+    ...TYPOGRAPHY.captionMedium,
+    color: COLORS.primary,
+    fontWeight: '600',
   },
   svgBox: {
-    backgroundColor: COLORS.bg,
+    backgroundColor: COLORS.surfaceSecondary,
     borderRadius: RADII.md,
     overflow: 'hidden',
     borderWidth: 1,
-    borderColor: COLORS.borderSubtle,
+    borderColor: COLORS.border,
   },
   accessToggleRow: {
     flexDirection: 'row',
@@ -648,7 +744,7 @@ const styles = StyleSheet.create({
     marginTop: SPACING.md,
     paddingTop: SPACING.md,
     borderTopWidth: 1,
-    borderTopColor: COLORS.borderSubtle,
+    borderTopColor: COLORS.border,
   },
   accessTitle: {
     ...TYPOGRAPHY.bodyMedium,
@@ -663,6 +759,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: SPACING.md,
     paddingVertical: SPACING.sm,
+    alignItems: 'flex-start',
+  },
+  detailIconWrap: {
+    width: 36,
+    height: 36,
+    borderRadius: RADII.sm,
+    backgroundColor: COLORS.surfaceTint,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   detailTitle: {
     ...TYPOGRAPHY.bodyMedium,
@@ -678,7 +783,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: SPACING.sm,
     borderBottomWidth: 1,
-    borderBottomColor: COLORS.borderSubtle,
+    borderBottomColor: COLORS.border,
+  },
+  facRowLast: {
+    borderBottomWidth: 0,
+    paddingBottom: 0,
   },
   facName: {
     ...TYPOGRAPHY.bodyMedium,
@@ -686,6 +795,6 @@ const styles = StyleSheet.create({
   },
   facMeta: {
     ...TYPOGRAPHY.caption,
-    color: COLORS.textMuted,
+    color: COLORS.textSecondary,
   },
 });

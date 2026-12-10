@@ -4,6 +4,8 @@ export function isPublicAuthEndpoint(path: string): boolean {
     path.startsWith('/api/auth/login') ||
     path.startsWith('/api/auth/register') ||
     path.startsWith('/api/auth/guest') ||
+    path.startsWith('/api/auth/email-otp/') ||
+    path.startsWith('/api/auth/google') ||
     path.startsWith('/api/auth/firebase-phone') ||
     path.startsWith('/api/auth/otp/')
   );

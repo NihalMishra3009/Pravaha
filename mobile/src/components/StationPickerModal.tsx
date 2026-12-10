@@ -1,4 +1,3 @@
-import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -13,8 +12,11 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { getStateLocalizedName, getStationLocalizedName } from '../constants/stations';
+import { useApp } from '../context/AppContext';
+import { formatLocaleNumber } from '../i18n/localeFormat';
 import { COLORS, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
 import { Station } from '../types/models';
+import { AppIcon } from './AppIcon';
 
 interface StationPickerModalProps {
   visible: boolean;
@@ -36,7 +38,9 @@ export const StationPickerModal: React.FC<StationPickerModalProps> = ({
   onClose,
 }) => {
   const { t } = useTranslation();
+  const { language } = useApp();
   const [query, setQuery] = useState('');
+  const [searchFocused, setSearchFocused] = useState(false);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -68,26 +72,34 @@ export const StationPickerModal: React.FC<StationPickerModalProps> = ({
           </View>
           <Pressable
             onPress={onClose}
-            style={styles.closeBtn}
+            style={({ pressed }) => [styles.closeBtn, pressed && styles.closeBtnPressed]}
             accessibilityRole="button"
             accessibilityLabel={t('common.close')}
           >
-            <Ionicons name="close" size={22} color={COLORS.textPrimary} />
+            <AppIcon name="x" size={20} color={COLORS.textPrimary} />
           </Pressable>
         </View>
 
-        <View style={styles.searchWrap}>
-          <Ionicons name="search" size={18} color={COLORS.textMuted} />
+        <View style={[styles.searchWrap, searchFocused && styles.searchWrapFocused]}>
+          <AppIcon name="search" size={18} color={searchFocused ? COLORS.primary : COLORS.controlBorder} />
           <TextInput
             value={query}
             onChangeText={setQuery}
+            onFocus={() => setSearchFocused(true)}
+            onBlur={() => setSearchFocused(false)}
             placeholder={t('stationPicker.searchPlaceholder')}
-            placeholderTextColor={COLORS.textMuted}
+            placeholderTextColor={COLORS.controlBorder}
             style={styles.searchInput}
+            accessibilityLabel={t('stationPicker.searchPlaceholder')}
           />
           {query ? (
-            <Pressable onPress={() => setQuery('')}>
-              <Ionicons name="close-circle" size={18} color={COLORS.textMuted} />
+            <Pressable
+              onPress={() => setQuery('')}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel={t('common.close')}
+            >
+              <AppIcon name="x-circle" size={18} color={COLORS.textSecondary} />
             </Pressable>
           ) : null}
         </View>
@@ -96,6 +108,7 @@ export const StationPickerModal: React.FC<StationPickerModalProps> = ({
           data={filtered}
           keyExtractor={(item) => item.code}
           contentContainerStyle={styles.list}
+          keyboardShouldPersistTaps="handled"
           renderItem={({ item }) => {
             const isSelected = item.code === selectedCode;
             const isDisabled = item.code === disabledCode;
@@ -111,27 +124,35 @@ export const StationPickerModal: React.FC<StationPickerModalProps> = ({
                   onSelect(item);
                   onClose();
                 }}
-                style={[
+                accessibilityRole="button"
+                accessibilityState={{ selected: isSelected, disabled: isDisabled }}
+                accessibilityLabel={`${stationDisplay} (${item.code})`}
+                style={({ pressed }) => [
                   styles.row,
                   isSelected && styles.rowSelected,
+                  pressed && !isDisabled && !isSelected && styles.rowPressed,
                   isDisabled && styles.rowDisabled,
                 ]}
               >
-                <View style={styles.seqPill}>
-                  <Text style={styles.seqText}>
-                    {item.sequenceOrder.toString().padStart(2, '0')}
+                <View style={[styles.seqPill, isSelected && styles.seqPillSelected]}>
+                  <Text style={[styles.seqText, isSelected && styles.seqTextSelected]}>
+                    {formatLocaleNumber(item.sequenceOrder, language, { minimumIntegerDigits: 2 })}
                   </Text>
                 </View>
 
                 <View style={styles.rowBody}>
                   <View style={styles.rowTop}>
-                    <Text style={styles.stationName}>{stationDisplay}</Text>
-                    <View style={styles.codeBadge}>
-                      <Text style={styles.codeText}>{item.code}</Text>
+                    <Text style={styles.stationName} numberOfLines={1}>
+                      {stationDisplay}
+                    </Text>
+                    <View style={[styles.codeBadge, isSelected && styles.codeBadgeSelected]}>
+                      <Text style={[styles.codeText, isSelected && styles.codeTextSelected]}>
+                        {item.code}
+                      </Text>
                     </View>
                   </View>
-                  <Text style={styles.metaText}>
-                    {stateDisplay} • {item.kmFromMumbai} {t('common.km')} •{' '}
+                  <Text style={styles.metaText} numberOfLines={1}>
+                    {stateDisplay} • {formatLocaleNumber(item.kmFromMumbai, language)} {t('common.km')} •{' '}
                     {item.isUnderground
                       ? t('stationPicker.underground')
                       : t('stationPicker.elevated')}
@@ -139,11 +160,11 @@ export const StationPickerModal: React.FC<StationPickerModalProps> = ({
                 </View>
 
                 {isSelected ? (
-                  <Ionicons name="checkmark-circle" size={22} color={COLORS.accent} />
+                  <AppIcon name="check-circle" size={22} color={COLORS.primary} />
                 ) : isDisabled ? (
                   <Text style={styles.disabledLabel}>{t('stationPicker.selected')}</Text>
                 ) : (
-                  <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
+                  <AppIcon name="chevron-right" size={18} color={COLORS.controlBorder} />
                 )}
               </Pressable>
             );
@@ -157,22 +178,23 @@ export const StationPickerModal: React.FC<StationPickerModalProps> = ({
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: COLORS.bg,
+    backgroundColor: COLORS.background,
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    padding: SPACING.lg,
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: SPACING.md,
     borderBottomWidth: 1,
-    borderBottomColor: COLORS.borderSubtle,
+    borderBottomColor: COLORS.border,
   },
   headerTextWrap: {
     flex: 1,
     paddingRight: SPACING.md,
   },
   title: {
-    ...TYPOGRAPHY.h2,
+    ...TYPOGRAPHY.sectionHeading,
     color: COLORS.textPrimary,
   },
   subtitle: {
@@ -181,12 +203,18 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   closeBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: COLORS.bgSecondary,
+    width: 44,
+    height: 44,
+    borderRadius: RADII.pill,
+    backgroundColor: COLORS.surfaceSecondary,
+    borderWidth: 1,
+    borderColor: COLORS.border,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  closeBtnPressed: {
+    backgroundColor: COLORS.surfaceTint,
+    borderColor: COLORS.primary,
   },
   searchWrap: {
     flexDirection: 'row',
@@ -194,20 +222,24 @@ const styles = StyleSheet.create({
     gap: SPACING.sm,
     margin: SPACING.lg,
     paddingHorizontal: SPACING.md,
-    height: 46,
+    minHeight: 48,
     borderRadius: RADII.md,
-    backgroundColor: COLORS.bgSecondary,
+    backgroundColor: COLORS.background,
     borderWidth: 1,
-    borderColor: COLORS.border,
+    borderColor: COLORS.controlBorder,
+  },
+  searchWrapFocused: {
+    borderColor: COLORS.primary,
+    borderWidth: 2,
   },
   searchInput: {
     flex: 1,
+    ...TYPOGRAPHY.body,
     color: COLORS.textPrimary,
-    fontSize: 15,
   },
   list: {
     paddingHorizontal: SPACING.lg,
-    paddingBottom: SPACING.xxxl,
+    paddingBottom: SPACING.xxl,
     gap: SPACING.sm,
   },
   row: {
@@ -215,30 +247,45 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: SPACING.md,
     padding: SPACING.md,
+    minHeight: 64,
     borderRadius: RADII.md,
-    backgroundColor: COLORS.card,
+    backgroundColor: COLORS.background,
     borderWidth: 1,
     borderColor: COLORS.border,
   },
   rowSelected: {
-    borderColor: COLORS.accent,
-    backgroundColor: COLORS.elevated,
+    borderColor: COLORS.primary,
+    borderWidth: 1.5,
+    backgroundColor: COLORS.surfaceTint,
+  },
+  rowPressed: {
+    backgroundColor: COLORS.surfaceSecondary,
   },
   rowDisabled: {
-    opacity: 0.4,
+    opacity: 0.45,
+    backgroundColor: COLORS.surfaceSecondary,
   },
   seqPill: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: COLORS.bgSecondary,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: COLORS.surfaceSecondary,
+    borderWidth: 1,
+    borderColor: COLORS.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  seqPillSelected: {
+    backgroundColor: COLORS.primary,
+    borderColor: COLORS.primary,
+  },
   seqText: {
-    ...TYPOGRAPHY.caption,
-    color: COLORS.accent,
+    ...TYPOGRAPHY.captionMedium,
+    color: COLORS.primary,
     fontWeight: '700',
+  },
+  seqTextSelected: {
+    color: COLORS.white,
   },
   rowBody: {
     flex: 1,
@@ -252,24 +299,34 @@ const styles = StyleSheet.create({
   stationName: {
     ...TYPOGRAPHY.h3,
     color: COLORS.textPrimary,
+    flexShrink: 1,
   },
   codeBadge: {
     paddingHorizontal: 6,
     paddingVertical: 2,
-    borderRadius: 4,
-    backgroundColor: COLORS.accentMuted,
+    borderRadius: 6,
+    backgroundColor: COLORS.surfaceSecondary,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  codeBadgeSelected: {
+    backgroundColor: COLORS.background,
+    borderColor: COLORS.primary,
   },
   codeText: {
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '700',
-    color: COLORS.accent,
+    color: COLORS.primary,
+  },
+  codeTextSelected: {
+    color: COLORS.primary,
   },
   metaText: {
     ...TYPOGRAPHY.caption,
     color: COLORS.textSecondary,
   },
   disabledLabel: {
-    ...TYPOGRAPHY.micro,
-    color: COLORS.textMuted,
+    ...TYPOGRAPHY.captionMedium,
+    color: COLORS.textSecondary,
   },
 });

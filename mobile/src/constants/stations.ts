@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next';
-import { Station } from '../types/models';
+import { formatLocaleCurrencyInr, formatLocaleDuration } from '../i18n/localeFormat';
+import { LanguageCode, Station } from '../types/models';
 
 /**
  * Centralized 12-station Mumbai–Ahmedabad High-Speed Rail (MAHSR) fallback dataset.
@@ -250,18 +251,14 @@ export const FALLBACK_MAHSR_STATIONS: Station[] = [
 
 export function formatDurationMinutes(
   totalMinutes: number,
-  t?: TFunction
+  t?: TFunction,
+  lang: LanguageCode = 'en'
 ): string {
-  const hrs = Math.floor(totalMinutes / 60);
-  const mins = Math.round(totalMinutes % 60);
-  const hUnit = t ? t('common.hrShort') : 'h';
-  const mUnit = t ? t('common.minShort') : 'm';
-  if (hrs <= 0) return `${mins}${mUnit}`;
-  return `${hrs}${hUnit} ${mins.toString().padStart(2, '0')}${mUnit}`;
+  return formatLocaleDuration(totalMinutes, lang, t);
 }
 
-export function formatCurrencyInr(amount: number): string {
-  return `₹${amount.toLocaleString('en-IN')}`;
+export function formatCurrencyInr(amount: number, lang: LanguageCode = 'en'): string {
+  return formatLocaleCurrencyInr(amount, lang);
 }
 
 export function getStationLocalizedName(

@@ -1,4 +1,3 @@
-import { Ionicons } from '@expo/vector-icons';
 import { COACH_ORDER } from '@pravaha/contracts';
 import { RouteProp, useNavigation, useRoute } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -7,16 +6,19 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ActivityIndicator, Alert, StyleSheet, Text, View } from 'react-native';
+import { Alert, StyleSheet, Text, View } from 'react-native';
 import { AppButton } from '../components/AppButton';
 import { AppCard } from '../components/AppCard';
+import { AppIcon } from '../components/AppIcon';
 import { ScreenContainer } from '../components/ScreenContainer';
+import { LoadingStateView } from '../components/StateFeedbackCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { getLocalizedJourneyStateMeta } from '../constants/journeyStates';
 import { useApp } from '../context/AppContext';
+import { formatLocaleNumber, formatLocaleTime, localizeDigits } from '../i18n/localeFormat';
 import { RootStackParamList } from '../navigation/types';
 import { apiClient } from '../services/apiClient';
-import { COLORS, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { COLORS, FONT_FAMILIES, RADII, SHADOWS, SPACING, TYPOGRAPHY } from '../theme/tokens';
 import { BookingDetail } from '../types/models';
 
 type BoardingRoute = RouteProp<RootStackParamList, 'PlatformBoarding'>;
@@ -27,8 +29,14 @@ export const PlatformBoardingScreen: React.FC = () => {
   const route = useRoute<BoardingRoute>();
   const navigation = useNavigation<BoardingNav>();
   const { bookingId } = route.params;
-  const { bookings, simulationBySchedule, simulationByRun, refreshBookings, setSelectedBookingId } =
-    useApp();
+  const {
+    language,
+    bookings,
+    simulationBySchedule,
+    simulationByRun,
+    refreshBookings,
+    setSelectedBookingId,
+  } = useApp();
 
   const [booking, setBooking] = useState<BookingDetail | null>(
     () => bookings.find((b) => b.id === bookingId) ?? null
@@ -58,9 +66,7 @@ export const PlatformBoardingScreen: React.FC = () => {
   if (loading || !booking) {
     return (
       <ScreenContainer title={t('platformBoarding.title')} onBack={() => navigation.goBack()}>
-        <View style={styles.center}>
-          <ActivityIndicator size="large" color={COLORS.accent} />
-        </View>
+        <LoadingStateView />
       </ScreenContainer>
     );
   }
@@ -76,10 +82,17 @@ export const PlatformBoardingScreen: React.FC = () => {
 
   const boardingColor =
     boardingStatus === 'OPEN'
-      ? COLORS.accent
+      ? COLORS.success
       : boardingStatus === 'COMPLETED'
       ? COLORS.info
       : COLORS.warning;
+
+  const boardingBg =
+    boardingStatus === 'OPEN'
+      ? COLORS.successBackground
+      : boardingStatus === 'COMPLETED'
+      ? COLORS.infoBackground
+      : COLORS.warningBackground;
 
   const handleArriveStation = async () => {
     setBusy(true);
@@ -99,10 +112,13 @@ export const PlatformBoardingScreen: React.FC = () => {
     defaultValue: boardingStatus.replace('_', ' '),
   });
 
+  const localPlatform = formatLocaleNumber(booking.assignedPlatform, language);
+  const localTrainNumber = localizeDigits(booking.trainNumber, language);
+
   return (
     <ScreenContainer
       title={t('platformBoarding.title')}
-      subtitle={`${t('home.trainPrefix', { number: booking.trainNumber })} • ${booking.origin.code} → ${booking.destination.code}`}
+      subtitle={`${t('home.trainPrefix', { number: localTrainNumber })} • ${booking.origin.code} → ${booking.destination.code}`}
       onBack={() => navigation.goBack()}
     >
       {/* Concourse Header */}
@@ -113,30 +129,30 @@ export const PlatformBoardingScreen: React.FC = () => {
           contentFit="cover"
         />
         <LinearGradient
-          colors={['rgba(9,14,22,0.15)', 'rgba(9,14,22,0.92)']}
+          colors={['rgba(16, 16, 53, 0.12)', 'rgba(16, 16, 53, 0.9)']}
           style={styles.heroGrad}
         />
         <View style={styles.heroContent}>
           <StatusBadge
             label={t('platformBoarding.boardingLabel', { status: localizedBoardingStatus })}
             color={boardingColor}
-            backgroundColor={COLORS.bgSecondary}
+            backgroundColor={boardingBg}
             pulse={boardingStatus === 'OPEN'}
           />
           <Text style={styles.heroPlat}>
-            {t('platformBoarding.platformTitle', { platform: booking.assignedPlatform })}
+            {t('platformBoarding.platformTitle', { platform: localPlatform })}
           </Text>
           <Text style={styles.heroGate}>
             {t('platformBoarding.gateSubtitle', {
               gate: booking.boardingGate,
-              time: booking.origin.departureTime,
+              time: formatLocaleTime(booking.origin.departureTime, language),
             })}
           </Text>
         </View>
       </View>
 
       {/* Journey State Card */}
-      <AppCard highlighted>
+      <AppCard elevated>
         <View style={styles.rowBetween}>
           <View style={styles.flex}>
             <Text style={styles.label}>{t('platformBoarding.lifecycleLabel')}</Text>
@@ -144,15 +160,15 @@ export const PlatformBoardingScreen: React.FC = () => {
           </View>
           <StatusBadge
             label={booking.bookingRef}
-            color={COLORS.textPrimary}
-            backgroundColor={COLORS.bgSecondary}
+            color={COLORS.primary}
+            backgroundColor={COLORS.surfaceTint}
           />
         </View>
         <Text style={styles.stateDesc}>{stateMeta.description}</Text>
 
         {/* Coach Position Along Platform */}
-        <Text style={[styles.label, { marginTop: SPACING.md }]}>
-          {t('platformBoarding.coachPositionLabel', { platform: booking.assignedPlatform })}
+        <Text style={[styles.label, { marginTop: SPACING.lg }]}>
+          {t('platformBoarding.coachPositionLabel', { platform: localPlatform })}
         </Text>
         <View style={styles.coachStrip}>
           {COACH_ORDER.map((code) => {
@@ -180,7 +196,7 @@ export const PlatformBoardingScreen: React.FC = () => {
             variant="secondary"
             onPress={() => void handleArriveStation()}
             loading={busy}
-            icon={<Ionicons name="location-outline" size={18} color={COLORS.accent} />}
+            icon={<AppIcon name="map-pin" size={18} color={COLORS.primary} />}
           />
         ) : null}
 
@@ -190,17 +206,19 @@ export const PlatformBoardingScreen: React.FC = () => {
           <AppButton
             title={t('platformBoarding.openLiveBtn')}
             onPress={() => navigation.navigate('MainTabs', { screen: 'JourneyTab' })}
-            icon={<Ionicons name="navigate-outline" size={18} color={COLORS.bg} />}
+            icon={<AppIcon name="navigation" size={18} color={COLORS.white} />}
           />
         ) : (
           <>
-            <AppCard style={styles.gateInfoCard}>
+            <AppCard variant="secondary" style={styles.gateInfoCard}>
               <View style={styles.gateInfoRow}>
-                <Ionicons
-                  name={boardingStatus === 'OPEN' ? 'qr-code' : 'time-outline'}
-                  size={20}
-                  color={boardingColor}
-                />
+                <View style={[styles.gateIconBadge, { backgroundColor: boardingBg }]}>
+                  <AppIcon
+                    name={boardingStatus === 'OPEN' ? 'qr-code' : 'clock'}
+                    size={18}
+                    color={boardingColor}
+                  />
+                </View>
                 <Text style={styles.gateInfoTitle}>
                   {boardingStatus === 'OPEN'
                     ? t('platformBoarding.gateOpenTitle', { gate: booking.boardingGate })
@@ -224,7 +242,7 @@ export const PlatformBoardingScreen: React.FC = () => {
                   : t('platformBoarding.viewQrBtn')
               }
               onPress={() => navigation.navigate('QrTicket', { bookingId: booking.id })}
-              icon={<Ionicons name="qr-code-outline" size={18} color={COLORS.bg} />}
+              icon={<AppIcon name="qr-code" size={18} color={COLORS.white} />}
             />
           </>
         )}
@@ -246,28 +264,48 @@ export const PlatformBoardingScreen: React.FC = () => {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  center: { paddingVertical: SPACING.xxxl, alignItems: 'center' },
   heroWrap: {
-    height: 190,
+    height: 196,
     borderRadius: RADII.lg,
     overflow: 'hidden',
     borderWidth: 1,
     borderColor: COLORS.border,
     justifyContent: 'flex-end',
+    ...SHADOWS.card,
   },
   heroImg: { ...StyleSheet.absoluteFill },
   heroGrad: { ...StyleSheet.absoluteFill },
   heroContent: { padding: SPACING.lg, gap: 4 },
-  heroPlat: { fontSize: 28, fontWeight: '800', color: COLORS.textPrimary, marginTop: 4 },
-  heroGate: { ...TYPOGRAPHY.bodyMedium, color: COLORS.accent },
+  heroPlat: {
+    ...TYPOGRAPHY.pageHeading,
+    color: COLORS.white,
+    marginTop: 4,
+  },
+  heroGate: {
+    ...TYPOGRAPHY.bodyMedium,
+    color: '#E5E7EF',
+  },
   rowBetween: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-start',
+    gap: SPACING.sm,
   },
-  label: { ...TYPOGRAPHY.micro, color: COLORS.textMuted },
-  stateTitle: { ...TYPOGRAPHY.h2, color: COLORS.textPrimary, marginTop: 2 },
-  stateDesc: { ...TYPOGRAPHY.body, color: COLORS.textSecondary, marginTop: SPACING.sm },
+  label: {
+    ...TYPOGRAPHY.captionMedium,
+    color: COLORS.textSecondary,
+    fontWeight: '600',
+  },
+  stateTitle: {
+    ...TYPOGRAPHY.sectionHeading,
+    color: COLORS.textPrimary,
+    marginTop: 2,
+  },
+  stateDesc: {
+    ...TYPOGRAPHY.body,
+    color: COLORS.textSecondary,
+    marginTop: SPACING.sm,
+  },
   coachStrip: {
     flexDirection: 'row',
     gap: 6,
@@ -275,23 +313,50 @@ const styles = StyleSheet.create({
   },
   coachCell: {
     flex: 1,
+    minHeight: 48,
     paddingVertical: SPACING.sm,
     borderRadius: RADII.sm,
-    backgroundColor: COLORS.bgSecondary,
+    backgroundColor: COLORS.surfaceSecondary,
     borderWidth: 1,
     borderColor: COLORS.border,
     alignItems: 'center',
+    justifyContent: 'center',
   },
   coachCellActive: {
-    backgroundColor: COLORS.accent,
-    borderColor: COLORS.accent,
+    backgroundColor: COLORS.primary,
+    borderColor: COLORS.primary,
   },
-  coachCellText: { ...TYPOGRAPHY.caption, color: COLORS.textSecondary, fontWeight: '700' },
-  coachCellTextActive: { color: COLORS.bg },
-  youTag: { fontSize: 8, fontWeight: '800', color: COLORS.bg, marginTop: 1 },
+  coachCellText: {
+    ...TYPOGRAPHY.captionMedium,
+    color: COLORS.textPrimary,
+    fontFamily: FONT_FAMILIES.bodyBold,
+  },
+  coachCellTextActive: {
+    color: COLORS.white,
+  },
+  youTag: {
+    fontFamily: FONT_FAMILIES.bodyBold,
+    fontSize: 9,
+    color: COLORS.mint,
+    marginTop: 2,
+  },
   actionsWrap: { gap: SPACING.sm },
-  gateInfoCard: { gap: SPACING.xs, borderColor: COLORS.borderSubtle },
+  gateInfoCard: { gap: SPACING.sm },
   gateInfoRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
-  gateInfoTitle: { ...TYPOGRAPHY.bodyMedium, color: COLORS.textPrimary, fontWeight: '700', flex: 1 },
-  gateInfoBody: { ...TYPOGRAPHY.caption, color: COLORS.textSecondary },
+  gateIconBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  gateInfoTitle: {
+    ...TYPOGRAPHY.label,
+    color: COLORS.textPrimary,
+    flex: 1,
+  },
+  gateInfoBody: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+  },
 });

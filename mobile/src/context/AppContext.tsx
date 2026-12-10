@@ -17,13 +17,45 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Platform } from 'react-native';
+import { AppState, Linking, Platform } from 'react-native';
 import { FALLBACK_MAHSR_STATIONS } from '../constants/stations';
-import { setI18nLanguage } from '../i18n';
+import i18n, { setI18nLanguage } from '../i18n';
 import { ApiError, apiClient } from '../services/apiClient';
+import { classifyAuthFailure, logAuthStage } from '../services/authDiagnostics';
+import {
+  DevicePermissionState,
+  getLocationPermissionState,
+  getNotificationPermissionState,
+  requestForegroundLocationPermission,
+  requestNotificationPermission,
+} from '../services/devicePermissions';
+import {
+  consumePendingPushTap,
+  markPushTapHandledOnce,
+  parseDeepLinkPayload,
+  RawPushTapPayload,
+} from '../services/notificationDeepLink';
+import {
+  ensureAndroidNotificationChannels,
+  subscribePushLifecycleListeners,
+  syncFcmTokenWithBackend,
+  unregisterFcmTokenOnLogout,
+} from '../services/pushNotifications';
 import { signOutFirebaseSilently } from '../services/firebasePhoneAuth';
+import { signOutGoogleSilently } from '../services/googleAuth';
 import { reconcileClockSnapshot, reconcileRunSimulation } from '../services/clockSync';
-import { evaluateDataFreshness, OfflineStore } from '../services/offlineStore';
+import { useClerkBridge } from './ClerkBridge';
+import {
+  computeUnreadNotificationCount,
+  markAllNotificationsReadInList,
+  markNotificationReadInList,
+  mergeIncomingNotification,
+} from '../services/notificationUtils';
+import {
+  evaluateDataFreshness,
+  formatDataFreshnessLabel,
+  OfflineStore,
+} from '../services/offlineStore';
 import { realtimeClient, RealtimeEnvelope } from '../services/realtimeClient';
 import {
   AccessibilityPrefs,
@@ -39,8 +71,11 @@ import {
 
 const STORAGE_TOKEN_KEY = 'mahsr_auth_token';
 const STORAGE_USER_KEY = 'mahsr_user_profile';
+const STORAGE_AUTH_MODE_KEY = 'mahsr_auth_mode';
 const STORAGE_RECENT_SEARCHES_KEY = 'mahsr_recent_searches';
 const STORAGE_LANG_KEY = 'mahsr_language';
+
+type AuthModeKind = 'clerk' | 'guest' | 'legacy';
 
 const offlineSecureAdapter =
   Platform.OS === 'web'
@@ -59,13 +94,20 @@ async function readSecureToken(): Promise<string | null> {
   if (Platform.OS === 'web') {
     return AsyncStorage.getItem(STORAGE_TOKEN_KEY);
   }
-  const secure = await SecureStore.getItemAsync(STORAGE_TOKEN_KEY);
-  if (secure) return secure;
-  // Seamless migration from legacy AsyncStorage token on app update
+  try {
+    const secure = await SecureStore.getItemAsync(STORAGE_TOKEN_KEY);
+    if (secure) return secure;
+  } catch {
+    // Fallback gracefully to legacy storage if Android Keystore throws
+  }
   const legacy = await AsyncStorage.getItem(STORAGE_TOKEN_KEY);
   if (legacy) {
-    await SecureStore.setItemAsync(STORAGE_TOKEN_KEY, legacy);
-    await AsyncStorage.removeItem(STORAGE_TOKEN_KEY);
+    try {
+      await SecureStore.setItemAsync(STORAGE_TOKEN_KEY, legacy);
+      await AsyncStorage.removeItem(STORAGE_TOKEN_KEY);
+    } catch {
+      // Keep legacy token readable offline if SecureStore write fails
+    }
     return legacy;
   }
   return null;
@@ -76,18 +118,24 @@ async function writeSecureToken(token: string): Promise<void> {
     await AsyncStorage.setItem(STORAGE_TOKEN_KEY, token);
     return;
   }
-  await SecureStore.setItemAsync(STORAGE_TOKEN_KEY, token);
+  try {
+    await SecureStore.setItemAsync(STORAGE_TOKEN_KEY, token);
+  } catch {
+    await AsyncStorage.setItem(STORAGE_TOKEN_KEY, token);
+  }
 }
 
 async function clearSecureToken(): Promise<void> {
-  await AsyncStorage.removeItem(STORAGE_TOKEN_KEY);
+  await AsyncStorage.removeItem(STORAGE_TOKEN_KEY).catch(() => {});
   if (Platform.OS !== 'web') {
-    await SecureStore.deleteItemAsync(STORAGE_TOKEN_KEY);
+    await SecureStore.deleteItemAsync(STORAGE_TOKEN_KEY).catch(() => {});
   }
 }
 
 interface AppContextValue {
   isHydrating: boolean;
+  hydrationError: string | null;
+  retryHydration: () => Promise<void>;
   token: string | null;
   user: UserProfile | null;
   language: LanguageCode;
@@ -103,6 +151,8 @@ interface AppContextValue {
   simulationClock: SimulationClockDto | null;
   notifications: AppNotification[];
   unreadCount: number;
+  notificationsLoading: boolean;
+  notificationsError: string | null;
   recentSearches: RecentSearch[];
   isRealtimeConnected: boolean;
   isOnline: boolean;
@@ -133,6 +183,21 @@ interface AppContextValue {
     fullName?: string;
   }) => Promise<void>;
   authenticateWithFirebasePhoneToken: (idToken: string, fullName?: string) => Promise<void>;
+  requestEmailOtp: (email: string) => Promise<{
+    sent: boolean;
+    expiresInSeconds: number;
+    resendCooldownSeconds: number;
+  }>;
+  verifyEmailOtp: (payload: {
+    email: string;
+    otp: string;
+    fullName?: string;
+  }) => Promise<void>;
+  authenticateWithGoogleToken: (idToken: string) => Promise<void>;
+  clerkEnabled: boolean;
+  requestClerkEmailOtp: (email: string) => Promise<void>;
+  verifyClerkEmailOtp: (payload: { code: string; fullName?: string }) => Promise<void>;
+  signInWithClerkGoogle: () => Promise<{ cancelled: boolean }>;
   continueAsGuest: (fullName?: string, lang?: LanguageCode) => Promise<void>;
   signOut: () => Promise<void>;
   setLanguage: (lang: LanguageCode) => Promise<void>;
@@ -144,7 +209,7 @@ interface AppContextValue {
     accessibilityPrefs?: Partial<AccessibilityPrefs>;
   }) => Promise<void>;
   refreshBookings: () => Promise<void>;
-  refreshNotifications: () => Promise<void>;
+  refreshNotifications: (options?: { showLoading?: boolean }) => Promise<void>;
   refreshSimulation: (
     scheduleId: number,
     scope?: { trainRunId?: number; runDate?: string; runMode?: RunMode }
@@ -175,12 +240,28 @@ interface AppContextValue {
   markNotificationRead: (id: string) => Promise<void>;
   markAllNotificationsRead: () => Promise<void>;
   addRecentSearch: (search: RecentSearch) => Promise<void>;
+  notificationPermission: DevicePermissionState;
+  locationPermission: DevicePermissionState;
+  pushDeviceSynced: boolean;
+  pushServerStatus: {
+    fcmConfigured: boolean;
+    projectId: string;
+    reason: string | null;
+    activeDeviceCount: number;
+  } | null;
+  pendingPushTap: RawPushTapPayload | null;
+  clearPendingPushTap: () => void;
+  refreshDevicePermissions: () => Promise<void>;
+  requestDeviceNotificationPermission: () => Promise<DevicePermissionState>;
+  requestDeviceLocationPermission: () => Promise<DevicePermissionState>;
+  syncPushDeviceRegistration: () => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | undefined>(undefined);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isHydrating, setIsHydrating] = useState(true);
+  const [hydrationError, setHydrationError] = useState<string | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [language, setLanguageState] = useState<LanguageCode>('en');
@@ -196,6 +277,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [simulationClock, setSimulationClock] = useState<SimulationClockDto | null>(null);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [notificationsLoading, setNotificationsLoading] = useState(false);
+  const [notificationsError, setNotificationsError] = useState<string | null>(null);
   const [recentSearches, setRecentSearches] = useState<RecentSearch[]>([]);
   const [isRealtimeConnected, setIsRealtimeConnected] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
@@ -209,6 +292,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   >({});
   const [bannerNotification, setBannerNotification] = useState<AppNotification | null>(null);
   const [justBoardedBookingId, setJustBoardedBookingId] = useState<string | null>(null);
+  const [notificationPermission, setNotificationPermission] = useState<DevicePermissionState>({
+    status: 'undetermined',
+    canAskAgain: true,
+  });
+  const [locationPermission, setLocationPermission] = useState<DevicePermissionState>({
+    status: 'undetermined',
+    canAskAgain: true,
+  });
+  const [pushDeviceSynced, setPushDeviceSynced] = useState(false);
+  const [pushServerStatus, setPushServerStatus] = useState<{
+    fcmConfigured: boolean;
+    projectId: string;
+    reason: string | null;
+    activeDeviceCount: number;
+  } | null>(null);
+  const [pendingPushTap, setPendingPushTap] = useState<RawPushTapPayload | null>(null);
+
+  const clerk = useClerkBridge();
+  const clerkRef = useRef(clerk);
+  clerkRef.current = clerk;
+  const authModeRef = useRef<AuthModeKind | null>(null);
+  const wasClerkSignedInRef = useRef(false);
+  const clerkSyncInFlightRef = useRef(false);
+  const clerkSyncPromiseRef = useRef<Promise<void> | null>(null);
+  const interactiveClerkAuthRef = useRef(false);
+  const languageRef = useRef<LanguageCode>('en');
+  languageRef.current = language;
 
   const seenBannerIds = useRef<Set<string>>(new Set());
   const prevBookingStatesRef = useRef<Map<string, string>>(new Map());
@@ -228,6 +338,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   recoveryRef.current = recoveryByBooking;
   const simulationClockRef = useRef<SimulationClockDto | null>(null);
   simulationClockRef.current = simulationClock;
+  const notificationsRef = useRef<AppNotification[]>([]);
+  notificationsRef.current = notifications;
   const unreadCountRef = useRef(0);
   unreadCountRef.current = unreadCount;
 
@@ -275,8 +387,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (cachedBookings.length > 0) setBookings(cachedBookings);
     if (cachedNotifs.notifications.length > 0) {
+      notificationsRef.current = cachedNotifs.notifications;
       setNotifications(cachedNotifs.notifications);
-      setUnreadCount(cachedNotifs.unreadCount);
+      setUnreadCount(computeUnreadNotificationCount(cachedNotifs.notifications));
     }
     if (Object.keys(cachedSims).length > 0) {
       setSimulationBySchedule(cachedSims);
@@ -408,25 +521,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
-  const refreshNotifications = useCallback(async () => {
-    try {
-      const res = await apiClient.getNotifications();
-      setIsOnline(true);
-      setNotifications(res.notifications);
-      setUnreadCount(res.unreadCount);
-      if (activeUserIdRef.current) {
-        await offlineStore.saveNotifications(
-          activeUserIdRef.current,
-          res.notifications,
-          res.unreadCount
-        );
+  const refreshNotifications = useCallback(
+    async (options?: { showLoading?: boolean }) => {
+      const showLoading = Boolean(options?.showLoading);
+      if (showLoading) {
+        setNotificationsLoading(true);
+        setNotificationsError(null);
       }
-    } catch (err) {
-      if (!(err instanceof ApiError && err.status === 401)) {
-        setIsOnline(false);
+      try {
+        const res = await apiClient.getNotifications();
+        setIsOnline(true);
+        setNotificationsError(null);
+        notificationsRef.current = res.notifications;
+        setNotifications(res.notifications);
+        setUnreadCount(res.unreadCount);
+        if (activeUserIdRef.current) {
+          await offlineStore.saveNotifications(
+            activeUserIdRef.current,
+            res.notifications,
+            res.unreadCount
+          );
+        }
+      } catch (err) {
+        if (!(err instanceof ApiError && err.status === 401)) {
+          setIsOnline(false);
+          setNotificationsError(
+            err instanceof Error ? err.message : 'Unable to refresh notifications'
+          );
+        }
+      } finally {
+        if (showLoading) {
+          setNotificationsLoading(false);
+        }
       }
-    }
-  }, []);
+    },
+    []
+  );
 
   const refreshClock = useCallback(async () => {
     try {
@@ -547,101 +677,171 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPendingOfflineActionsCount(outcome.remainingQueue.length);
   }, []);
 
-  // Initial hydration
+  const hydrationMountedRef = useRef(true);
   useEffect(() => {
-    let mounted = true;
-    (async () => {
-      try {
-        const [storedToken, storedUserRaw, storedSearches, storedLang] = await Promise.all([
-          readSecureToken(),
-          AsyncStorage.getItem(STORAGE_USER_KEY),
-          AsyncStorage.getItem(STORAGE_RECENT_SEARCHES_KEY),
-          AsyncStorage.getItem(STORAGE_LANG_KEY),
+    hydrationMountedRef.current = true;
+    return () => {
+      hydrationMountedRef.current = false;
+    };
+  }, []);
+
+  const runInitialHydration = useCallback(async () => {
+    const isActive = () => hydrationMountedRef.current;
+    const finishHydration = () => {
+      if (isActive()) setIsHydrating(false);
+    };
+    const maxHydrationTimer = setTimeout(finishHydration, 4000);
+    if (isActive()) setHydrationError(null);
+
+    try {
+      const [storedToken, storedUserRaw, storedAuthMode, storedSearches, storedLang, cachedStations] =
+        await Promise.all([
+          readSecureToken().catch(() => null),
+          AsyncStorage.getItem(STORAGE_USER_KEY).catch(() => null),
+          AsyncStorage.getItem(STORAGE_AUTH_MODE_KEY).catch(() => null),
+          AsyncStorage.getItem(STORAGE_RECENT_SEARCHES_KEY).catch(() => null),
+          AsyncStorage.getItem(STORAGE_LANG_KEY).catch(() => null),
+          offlineStore.loadStations().catch(() => null),
         ]);
 
-        if (storedSearches && mounted) {
-          try {
-            setRecentSearches(JSON.parse(storedSearches));
-          } catch {
-            // ignore
-          }
-        }
-        if (storedLang && mounted) {
-          const validLang = storedLang as LanguageCode;
-          setLanguageState(validLang);
-          setI18nLanguage(validLang);
-        }
+      if (storedAuthMode === 'clerk' || storedAuthMode === 'guest' || storedAuthMode === 'legacy') {
+        authModeRef.current = storedAuthMode;
+      }
 
-        // Load official 12 stations from backend (or fallback to persistent offline cache)
+      if (storedSearches && isActive()) {
         try {
-          const stRes = await apiClient.getStations();
-          if (mounted && stRes.stations.length === 12) {
+          setRecentSearches(JSON.parse(storedSearches));
+        } catch {
+          // ignore
+        }
+      }
+      if (storedLang && isActive()) {
+        const validLang = storedLang as LanguageCode;
+        setLanguageState(validLang);
+        setI18nLanguage(validLang);
+      }
+      if (isActive() && cachedStations?.stations.length === 12) {
+        setStations(cachedStations.stations);
+      }
+
+      // Refresh official 12 stations from backend in background (never block splash)
+      void (async () => {
+        try {
+          const stRes = await apiClient.getStations(4000);
+          if (isActive() && stRes.stations.length === 12) {
             setStations(stRes.stations);
             void offlineStore.saveStations(stRes.stations);
           }
         } catch {
-          const cachedStations = await offlineStore.loadStations();
-          if (mounted && cachedStations?.stations.length === 12) {
-            setStations(cachedStations.stations);
-          }
+          // Keep cached or fallback 12 stations cleanly
         }
+      })();
 
-        if (storedToken) {
-          apiClient.setToken(storedToken);
-          let cachedUserId: string | null = null;
-          if (storedUserRaw && mounted) {
-            try {
-              const cachedUser = JSON.parse(storedUserRaw) as UserProfile;
-              cachedUserId = cachedUser.id;
-              setToken(storedToken);
-              setUser(cachedUser);
-              await hydrateOfflineSnapshot(cachedUser.id);
-            } catch {
-              // ignore corrupt user cache
-            }
-          }
-
+      if (storedAuthMode === 'clerk' && clerkRef.current.clerkEnabled) {
+        let hasCachedUser = false;
+        if (storedUserRaw && isActive()) {
           try {
-            const meRes = await apiClient.getMe();
-            if (mounted) {
-              setIsOnline(true);
-              if (cachedUserId && cachedUserId !== meRes.user.id) {
-                await offlineStore.clearUserCache(cachedUserId);
-              }
-              await offlineStore.clearOtherUserCaches(meRes.user.id);
-              setToken(storedToken);
-              setUser(meRes.user);
-              const resolvedLang = (storedLang as LanguageCode) || meRes.user.preferredLanguage;
-              setLanguageState(resolvedLang);
-              setI18nLanguage(resolvedLang);
-              await AsyncStorage.setItem(STORAGE_USER_KEY, JSON.stringify(meRes.user));
-              await flushPendingOfflineActions();
-              await Promise.all([refreshBookings(), refreshNotifications(), refreshClock()]);
+            const cachedUser = JSON.parse(storedUserRaw) as UserProfile;
+            hasCachedUser = true;
+            setToken(storedToken || 'clerk-session');
+            setUser(cachedUser);
+            await hydrateOfflineSnapshot(cachedUser.id);
+          } catch {
+            // ignore corrupt user cache
+          }
+        }
+        if (hasCachedUser) {
+          finishHydration();
+        }
+        // Clerk sync effect handles live token verification & fresh session sync once Clerk finishes loading
+        return;
+      }
+
+      if (storedToken) {
+        apiClient.setTokenProvider(null);
+        realtimeClient.setTokenProvider(null);
+        apiClient.setToken(storedToken);
+        let cachedUserId: string | null = null;
+        let hasCachedUser = false;
+        if (storedUserRaw && isActive()) {
+          try {
+            const cachedUser = JSON.parse(storedUserRaw) as UserProfile;
+            cachedUserId = cachedUser.id;
+            hasCachedUser = true;
+            setToken(storedToken);
+            setUser(cachedUser);
+            await hydrateOfflineSnapshot(cachedUser.id);
+          } catch {
+            // ignore corrupt user cache
+          }
+        }
+
+        // Once offline user snapshot is ready, let app render immediately while validating in background
+        if (hasCachedUser) {
+          finishHydration();
+        }
+
+        try {
+          const meRes = await apiClient.getMe(4000);
+          if (isActive()) {
+            setIsOnline(true);
+            setHydrationError(null);
+            if (cachedUserId && cachedUserId !== meRes.user.id) {
+              await offlineStore.clearUserCache(cachedUserId);
             }
-          } catch (err) {
-            if (err instanceof ApiError && (err.status === 401 || err.status === 404)) {
-              if (cachedUserId) await offlineStore.clearUserCache(cachedUserId);
-              await clearSecureToken();
-              await AsyncStorage.removeItem(STORAGE_USER_KEY);
-              apiClient.setToken(null);
-              if (mounted) {
-                setToken(null);
-                setUser(null);
-              }
-            } else if (storedUserRaw && mounted) {
-              setIsOnline(false);
+            await offlineStore.clearOtherUserCaches(meRes.user.id);
+            setToken(storedToken);
+            setUser(meRes.user);
+            const resolvedLang = (storedLang as LanguageCode) || meRes.user.preferredLanguage;
+            setLanguageState(resolvedLang);
+            setI18nLanguage(resolvedLang);
+            await AsyncStorage.setItem(STORAGE_USER_KEY, JSON.stringify(meRes.user));
+            if (!hasCachedUser) {
+              finishHydration();
+            }
+            await flushPendingOfflineActions();
+            await Promise.all([refreshBookings(), refreshNotifications(), refreshClock()]);
+          }
+        } catch (err) {
+          if (err instanceof ApiError && (err.status === 401 || err.status === 404)) {
+            if (cachedUserId) await offlineStore.clearUserCache(cachedUserId);
+            await clearSecureToken();
+            await AsyncStorage.removeItem(STORAGE_AUTH_MODE_KEY);
+            await AsyncStorage.removeItem(STORAGE_USER_KEY);
+            apiClient.setToken(null);
+            authModeRef.current = null;
+            if (isActive()) {
+              setToken(null);
+              setUser(null);
+            }
+          } else if (isActive()) {
+            setIsOnline(false);
+            if (!hasCachedUser) {
+              setHydrationError(
+                err instanceof Error ? err.message : 'Unable to reach server during startup.'
+              );
             }
           }
         }
-      } finally {
-        if (mounted) setIsHydrating(false);
       }
-    })();
-
-    return () => {
-      mounted = false;
-    };
+    } catch (err) {
+      if (isActive()) {
+        setHydrationError(err instanceof Error ? err.message : 'Startup initialization failed.');
+      }
+    } finally {
+      clearTimeout(maxHydrationTimer);
+      finishHydration();
+    }
   }, [flushPendingOfflineActions, hydrateOfflineSnapshot, refreshBookings, refreshClock, refreshNotifications]);
+
+  // Initial hydration (non-blocking against slow/unreachable backend, with 4s fail-safe)
+  useEffect(() => {
+    void runInitialHydration();
+  }, [runInitialHydration]);
+
+  const retryHydration = useCallback(async () => {
+    await runInitialHydration();
+  }, [runInitialHydration]);
 
   // Register singleton realtime listeners ONCE cleanly (prevents listener duplication & state feedback loops)
   useEffect(() => {
@@ -710,19 +910,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (env.eventType === 'NOTIFICATION_CREATED' && env.payload?.notification) {
         const notif = env.payload.notification as AppNotification;
-        setNotifications((prev) => {
-          if (prev.some((n) => n.id === notif.id)) return prev;
-          const nextList = [notif, ...prev];
+        const merged = mergeIncomingNotification(notificationsRef.current, notif);
+        if (merged.inserted) {
+          notificationsRef.current = merged.notifications;
+          setNotifications(merged.notifications);
+          setUnreadCount(merged.unreadCount);
           if (activeUserIdRef.current) {
             void offlineStore.saveNotifications(
               activeUserIdRef.current,
-              nextList,
-              unreadCountRef.current + 1
+              merged.notifications,
+              merged.unreadCount
             );
           }
-          return nextList;
-        });
-        setUnreadCount((c) => c + 1);
+        }
         if (!seenBannerIds.current.has(notif.id)) {
           seenBannerIds.current.add(notif.id);
           setBannerNotification(notif);
@@ -802,19 +1002,153 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [user?.id, token, flushPendingOfflineActions, refreshBookings, refreshClock, refreshNotifications]);
 
+  const syncPushDeviceRegistration = useCallback(async () => {
+    if (!tokenRef.current || !activeUserIdRef.current) return;
+    const syncRes = await syncFcmTokenWithBackend(apiClient);
+    setPushDeviceSynced(syncRes.synced);
+    try {
+      const serverStatus = await apiClient.getPushStatus();
+      setPushServerStatus({
+        fcmConfigured: serverStatus.fcmConfigured,
+        projectId: serverStatus.projectId,
+        reason: serverStatus.reason,
+        activeDeviceCount: serverStatus.activeDeviceCount,
+      });
+    } catch {
+      // Non-blocking push status check
+    }
+  }, []);
+
+  const refreshDevicePermissions = useCallback(async () => {
+    const [notifPerm, locPerm] = await Promise.all([
+      getNotificationPermissionState(),
+      getLocationPermissionState(),
+    ]);
+    setNotificationPermission(notifPerm);
+    setLocationPermission(locPerm);
+    if (tokenRef.current && activeUserIdRef.current) {
+      void syncPushDeviceRegistration();
+    }
+  }, [syncPushDeviceRegistration]);
+
+  const requestDeviceNotificationPermission = useCallback(async (): Promise<DevicePermissionState> => {
+    await ensureAndroidNotificationChannels();
+    const res = await requestNotificationPermission();
+    setNotificationPermission(res);
+    if (tokenRef.current && activeUserIdRef.current) {
+      await syncPushDeviceRegistration();
+    }
+    return res;
+  }, [syncPushDeviceRegistration]);
+
+  const requestDeviceLocationPermission = useCallback(async (): Promise<DevicePermissionState> => {
+    const res = await requestForegroundLocationPermission();
+    setLocationPermission(res);
+    return res;
+  }, []);
+
+  // Initialize Android notification channels & check device permission states on mount
+  useEffect(() => {
+    void ensureAndroidNotificationChannels();
+    void refreshDevicePermissions();
+  }, [refreshDevicePermissions]);
+
+  //Foreground resume sync: refresh notifications, bookings, clock, permissions & flush queued actions
+  useEffect(() => {
+    let appState = AppState.currentState;
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (
+        typeof appState === 'string' &&
+        appState.match(/inactive|background/) &&
+        nextState === 'active'
+      ) {
+        void refreshDevicePermissions();
+        if (tokenRef.current) {
+          void (async () => {
+            await flushPendingOfflineActions();
+            await Promise.all([refreshBookings(), refreshNotifications(), refreshClock()]);
+          })();
+        }
+      }
+      appState = nextState;
+    });
+    return () => {
+      subscription.remove();
+    };
+  }, [
+    flushPendingOfflineActions,
+    refreshBookings,
+    refreshClock,
+    refreshDevicePermissions,
+    refreshNotifications,
+  ]);
+
+  // Register FCM token, handle token refresh, foreground tray alerts, and cold/warm notification taps
+  useEffect(() => {
+    const queueTapPayload = (payload: RawPushTapPayload | null) => {
+      if (!payload) return;
+      if (!markPushTapHandledOnce(payload)) return;
+      setPendingPushTap(payload);
+    };
+
+    void consumePendingPushTap().then(queueTapPayload);
+    void Linking.getInitialURL()
+      .then((url) => {
+        if (url) queueTapPayload(parseDeepLinkPayload(url));
+      })
+      .catch(() => {});
+
+    const urlSub = Linking.addEventListener('url', ({ url }) => {
+      if (url) queueTapPayload(parseDeepLinkPayload(url));
+    });
+
+    const pushUnsub = subscribePushLifecycleListeners({
+      onTokenRefresh: () => {
+        if (tokenRef.current && activeUserIdRef.current) {
+          void syncPushDeviceRegistration();
+        }
+      },
+      onForegroundRemoteMessage: () => {
+        if (tokenRef.current) {
+          void refreshNotifications({ showLoading: false });
+          void refreshBookings();
+        }
+      },
+      onNotificationTap: queueTapPayload,
+    });
+
+    if (token && user?.id) {
+      void syncPushDeviceRegistration();
+    } else {
+      setPushDeviceSynced(false);
+    }
+
+    return () => {
+      urlSub.remove();
+      pushUnsub();
+    };
+  }, [user?.id, token, refreshBookings, refreshNotifications, syncPushDeviceRegistration]);
+
   const applyAuthSession = useCallback(
-    async (newToken: string, newUser: UserProfile) => {
+    async (newToken: string, newUser: UserProfile, mode: AuthModeKind = 'legacy') => {
       const prevUid = activeUserIdRef.current;
       if (prevUid && prevUid !== newUser.id) {
         await offlineStore.clearUserCache(prevUid);
       }
       await offlineStore.clearOtherUserCaches(newUser.id);
+      authModeRef.current = mode;
+      if (mode !== 'clerk') {
+        apiClient.setTokenProvider(null);
+        realtimeClient.setTokenProvider(null);
+      }
       apiClient.setToken(newToken);
       await writeSecureToken(newToken);
+      await AsyncStorage.setItem(STORAGE_AUTH_MODE_KEY, mode);
       await AsyncStorage.setItem(STORAGE_USER_KEY, JSON.stringify(newUser));
       await AsyncStorage.setItem(STORAGE_LANG_KEY, newUser.preferredLanguage);
       setToken(newToken);
       setUser(newUser);
+      setHydrationError(null);
       setLanguageState(newUser.preferredLanguage);
       setI18nLanguage(newUser.preferredLanguage);
       await hydrateOfflineSnapshot(newUser.id);
@@ -823,10 +1157,209 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [hydrateOfflineSnapshot, refreshBookings, refreshClock, refreshNotifications]
   );
 
+  const syncClerkSessionWithBackend = useCallback(
+    async (options?: {
+      explicitToken?: string | null;
+      optionalFullName?: string;
+      isInteractive?: boolean;
+    }) => {
+      if (clerkSyncInFlightRef.current && !options?.isInteractive) {
+        if (clerkSyncPromiseRef.current) {
+          await clerkSyncPromiseRef.current.catch(() => {});
+        }
+        return;
+      }
+      if (options?.isInteractive && clerkSyncPromiseRef.current) {
+        await clerkSyncPromiseRef.current.catch(() => {});
+      }
+
+      const diagProvider = options?.isInteractive ? 'clerk_google' : 'session';
+      clerkSyncInFlightRef.current = true;
+      const isInteractive = Boolean(options?.isInteractive);
+      const prevMode = authModeRef.current;
+
+      const runSync = async () => {
+        try {
+          authModeRef.current = 'clerk';
+          const dynamicProvider = (forceRefresh?: boolean) =>
+            clerkRef.current.getToken(forceRefresh);
+          apiClient.setTokenProvider(dynamicProvider);
+          realtimeClient.setTokenProvider(dynamicProvider);
+
+          const activeToken =
+            options?.explicitToken ||
+            (await clerkRef.current.getToken(true)) ||
+            (await clerkRef.current.getToken());
+
+          if (!activeToken) {
+            if (isInteractive) {
+              apiClient.setTokenProvider(null);
+              realtimeClient.setTokenProvider(null);
+              authModeRef.current = prevMode;
+              await clerkRef.current.signOut();
+              logAuthStage('auth_failed', diagProvider, {
+                category: 'backend_verification_failure',
+                code: 'MISSING_SESSION_TOKEN',
+              });
+              throw new Error('Unable to acquire an active session token. Please try again.');
+            }
+            if (!activeUserIdRef.current) {
+              setIsOnline(false);
+            }
+            setIsHydrating(false);
+            return;
+          }
+
+          apiClient.setToken(activeToken);
+          const storedLang = await AsyncStorage.getItem(STORAGE_LANG_KEY).catch(() => null);
+          logAuthStage('backend_verification_started', diagProvider);
+          let meRes = await apiClient.getMe(10000);
+          logAuthStage('backend_verification_completed', diagProvider);
+          logAuthStage('passenger_identity_resolved', diagProvider, {
+            isGuest: meRes.user.isGuest,
+            authProvider: meRes.user.authProvider,
+            hasFullName: Boolean(meRes.user.fullName),
+            hasEmail: Boolean(meRes.user.email),
+          });
+
+          const desiredName = options?.optionalFullName?.trim();
+          const desiredLang = (storedLang as LanguageCode | null) || languageRef.current;
+          const needsProfilePatch =
+            (desiredName && desiredName.length >= 2 && desiredName !== meRes.user.fullName) ||
+            (desiredLang &&
+              desiredLang !== meRes.user.preferredLanguage &&
+              meRes.user.preferredLanguage === 'en');
+
+          if (needsProfilePatch) {
+            try {
+              const prefRes = await apiClient.updatePreferences({
+                ...(desiredName && desiredName.length >= 2 ? { fullName: desiredName } : {}),
+                ...(desiredLang ? { preferredLanguage: desiredLang } : {}),
+              });
+              meRes = { user: prefRes.user };
+            } catch {
+              // Best-effort profile sync on first login
+            }
+          }
+
+          const prevUid = activeUserIdRef.current;
+          if (prevUid && prevUid !== meRes.user.id) {
+            await offlineStore.clearUserCache(prevUid);
+          }
+          await offlineStore.clearOtherUserCaches(meRes.user.id);
+          try {
+            await AsyncStorage.setItem(STORAGE_AUTH_MODE_KEY, 'clerk');
+            await writeSecureToken(activeToken);
+            await AsyncStorage.setItem(STORAGE_USER_KEY, JSON.stringify(meRes.user));
+            logAuthStage('session_persisted', diagProvider, { mode: 'clerk' });
+          } catch (persistErr) {
+            logAuthStage('auth_failed', diagProvider, {
+              category: 'session_persistence_failure',
+              detail: persistErr instanceof Error ? persistErr.message : 'storage write failed',
+            });
+            throw persistErr;
+          }
+
+          const resolvedLang =
+            (storedLang as LanguageCode | null) || meRes.user.preferredLanguage || 'en';
+          setIsOnline(true);
+          setHydrationError(null);
+          setToken(activeToken);
+          setUser(meRes.user);
+          setLanguageState(resolvedLang);
+          setI18nLanguage(resolvedLang);
+          setIsHydrating(false);
+          logAuthStage('auth_context_updated', diagProvider, {
+            authenticated: true,
+            isGuest: meRes.user.isGuest,
+          });
+
+          // Hydrate & refresh downstream resources non-blocking so entering Home never stalls or rolls back auth
+          void (async () => {
+            await hydrateOfflineSnapshot(meRes.user.id).catch(() => {});
+            await flushPendingOfflineActions().catch(() => {});
+            await Promise.allSettled([refreshBookings(), refreshNotifications(), refreshClock()]);
+          })();
+        } catch (err) {
+          setIsHydrating(false);
+          const { category, code } = classifyAuthFailure(err);
+          logAuthStage('auth_failed', diagProvider, {
+            category,
+            code,
+          });
+          if (isInteractive) {
+            apiClient.setTokenProvider(null);
+            realtimeClient.setTokenProvider(null);
+            apiClient.setToken(null);
+            authModeRef.current = prevMode;
+            await clerkRef.current.signOut();
+            throw err;
+          }
+          if (err instanceof ApiError && (err.status === 401 || err.status === 404)) {
+            throw err;
+          }
+          setIsOnline(false);
+        } finally {
+          clerkSyncInFlightRef.current = false;
+          clerkSyncPromiseRef.current = null;
+        }
+      };
+
+      const promise = runSync();
+      clerkSyncPromiseRef.current = promise;
+      await promise;
+    },
+    [
+      flushPendingOfflineActions,
+      hydrateOfflineSnapshot,
+      refreshBookings,
+      refreshClock,
+      refreshNotifications,
+    ]
+  );
+
+  const requestClerkEmailOtp = useCallback(async (email: string) => {
+    await clerkRef.current.requestEmailOtp(email);
+  }, []);
+
+  const verifyClerkEmailOtp = useCallback(
+    async (payload: { code: string; fullName?: string }) => {
+      interactiveClerkAuthRef.current = true;
+      try {
+        const { token: freshToken } = await clerkRef.current.verifyEmailOtp(payload);
+        await syncClerkSessionWithBackend({
+          explicitToken: freshToken,
+          optionalFullName: payload.fullName,
+          isInteractive: true,
+        });
+      } finally {
+        interactiveClerkAuthRef.current = false;
+      }
+    },
+    [syncClerkSessionWithBackend]
+  );
+
+  const signInWithClerkGoogle = useCallback(async (): Promise<{ cancelled: boolean }> => {
+    interactiveClerkAuthRef.current = true;
+    try {
+      const res = await clerkRef.current.signInWithGoogle();
+      if (res.cancelled) {
+        return { cancelled: true };
+      }
+      await syncClerkSessionWithBackend({
+        explicitToken: res.token,
+        isInteractive: true,
+      });
+      return { cancelled: false };
+    } finally {
+      interactiveClerkAuthRef.current = false;
+    }
+  }, [syncClerkSessionWithBackend]);
+
   const signIn = useCallback(
     async (email: string, password: string) => {
       const res = await apiClient.login(email, password);
-      await applyAuthSession(res.token, res.user);
+      await applyAuthSession(res.token, res.user, 'legacy');
     },
     [applyAuthSession]
   );
@@ -840,7 +1373,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       preferredLanguage?: LanguageCode;
     }) => {
       const res = await apiClient.register(payload);
-      await applyAuthSession(res.token, res.user);
+      await applyAuthSession(res.token, res.user, 'legacy');
     },
     [applyAuthSession]
   );
@@ -855,7 +1388,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...payload,
         preferredLanguage: language,
       });
-      await applyAuthSession(res.token, res.user);
+      await applyAuthSession(res.token, res.user, 'legacy');
     },
     [applyAuthSession, language]
   );
@@ -867,25 +1400,67 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         fullName,
         preferredLanguage: language,
       });
-      await applyAuthSession(res.token, res.user);
+      await applyAuthSession(res.token, res.user, 'legacy');
+    },
+    [applyAuthSession, language]
+  );
+
+  const requestEmailOtp = useCallback(async (email: string) => {
+    return apiClient.requestEmailOtp(email);
+  }, []);
+
+  const verifyEmailOtp = useCallback(
+    async (payload: { email: string; otp: string; fullName?: string }) => {
+      const res = await apiClient.verifyEmailOtp({
+        ...payload,
+        preferredLanguage: language,
+      });
+      await applyAuthSession(res.token, res.user, 'legacy');
+    },
+    [applyAuthSession, language]
+  );
+
+  const authenticateWithGoogleToken = useCallback(
+    async (idToken: string) => {
+      const res = await apiClient.authenticateWithGoogle({
+        idToken,
+        preferredLanguage: language,
+      });
+      await applyAuthSession(res.token, res.user, 'legacy');
     },
     [applyAuthSession, language]
   );
 
   const continueAsGuest = useCallback(
     async (fullName?: string, lang?: LanguageCode) => {
+      apiClient.setTokenProvider(null);
+      realtimeClient.setTokenProvider(null);
+      if (clerkRef.current.isSignedIn) {
+        await clerkRef.current.signOut();
+      }
       const res = await apiClient.guestSession(fullName, lang ?? language);
-      await applyAuthSession(res.token, res.user);
+      await applyAuthSession(res.token, res.user, 'guest');
     },
     [applyAuthSession, language]
   );
 
   const signOut = useCallback(async () => {
     const prevUid = activeUserIdRef.current;
+    await unregisterFcmTokenOnLogout(apiClient);
+    authModeRef.current = null;
+    wasClerkSignedInRef.current = false;
+    setPushDeviceSynced(false);
+    setPushServerStatus(null);
+    setPendingPushTap(null);
+    realtimeClient.setTokenProvider(null);
     realtimeClient.disconnect();
+    apiClient.setTokenProvider(null);
     apiClient.setToken(null);
+    await clerkRef.current.signOut();
     await signOutFirebaseSilently();
+    await signOutGoogleSilently();
     await clearSecureToken();
+    await AsyncStorage.removeItem(STORAGE_AUTH_MODE_KEY);
     await AsyncStorage.removeItem(STORAGE_USER_KEY);
     if (prevUid) {
       await offlineStore.clearUserCache(prevUid);
@@ -893,7 +1468,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setToken(null);
     setUser(null);
     setBookings([]);
+    notificationsRef.current = [];
     setNotifications([]);
+    setNotificationsLoading(false);
+    setNotificationsError(null);
+    setBannerNotification(null);
+    seenBannerIds.current.clear();
     setSimulationBySchedule({});
     setSimulationByRun({});
     setSimulationClock(null);
@@ -907,6 +1487,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     prevBookingStatesRef.current.clear();
     hasHydratedBookingsRef.current = false;
   }, []);
+
+  // Reconcile Clerk session restoration & sign-out cleanly while preserving offline tickets & Guest mode
+  useEffect(() => {
+    if (!clerk.clerkEnabled || !clerk.isLoaded) return;
+
+    if (clerk.isSignedIn) {
+      wasClerkSignedInRef.current = true;
+      if (authModeRef.current === 'guest' || interactiveClerkAuthRef.current) {
+        return;
+      }
+      void syncClerkSessionWithBackend().catch((err) => {
+        if (err instanceof ApiError && (err.status === 401 || err.status === 404)) {
+          void signOut();
+        }
+      });
+      return;
+    }
+
+    if (authModeRef.current === 'clerk') {
+      if (wasClerkSignedInRef.current) {
+        wasClerkSignedInRef.current = false;
+        void signOut();
+      } else {
+        void (async () => {
+          try {
+            await apiClient.getStations(3000);
+            await signOut();
+          } catch {
+            setIsOnline(false);
+          } finally {
+            setIsHydrating(false);
+          }
+        })();
+      }
+    }
+  }, [clerk.clerkEnabled, clerk.isLoaded, clerk.isSignedIn, clerk.clerkUserId, signOut, syncClerkSessionWithBackend]);
 
   const handlingUnauthorizedRef = useRef(false);
   useEffect(() => {
@@ -962,6 +1578,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           );
           setPendingOfflineActionsCount(nextQueue.length);
           setIsOnline(false);
+          setUser((prev) => {
+            if (!prev) return prev;
+            const merged: UserProfile = {
+              ...prev,
+              ...(payload.fullName !== undefined ? { fullName: payload.fullName } : {}),
+              ...(payload.phone !== undefined ? { phone: payload.phone } : {}),
+              ...(payload.preferredLanguage ? { preferredLanguage: payload.preferredLanguage } : {}),
+              notificationPrefs: payload.notificationPrefs
+                ? { ...prev.notificationPrefs, ...payload.notificationPrefs }
+                : prev.notificationPrefs,
+              accessibilityPrefs: payload.accessibilityPrefs
+                ? { ...prev.accessibilityPrefs, ...payload.accessibilityPrefs }
+                : prev.accessibilityPrefs,
+            };
+            void AsyncStorage.setItem(STORAGE_USER_KEY, JSON.stringify(merged));
+            return merged;
+          });
         } else {
           throw err;
         }
@@ -1075,12 +1708,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const markNotificationRead = useCallback(async (id: string) => {
-    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, isRead: true } : n)));
-    setUnreadCount((c) => Math.max(0, c - 1));
+    const result = markNotificationReadInList(notificationsRef.current, id);
+    if (result.changed) {
+      notificationsRef.current = result.notifications;
+      setNotifications(result.notifications);
+      setUnreadCount(result.unreadCount);
+      if (activeUserIdRef.current) {
+        void offlineStore.saveNotifications(
+          activeUserIdRef.current,
+          result.notifications,
+          result.unreadCount
+        );
+      }
+    }
     try {
       await apiClient.markNotificationRead(id);
-    } catch {
-      if (activeUserIdRef.current) {
+    } catch (err) {
+      if (
+        activeUserIdRef.current &&
+        !(err instanceof ApiError && err.status && err.status < 500 && err.status !== 408 && err.status !== 429)
+      ) {
         const q = await offlineStore.enqueueSafeMutation(
           activeUserIdRef.current,
           'MARK_NOTIFICATION_READ',
@@ -1093,12 +1740,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const markAllNotificationsRead = useCallback(async () => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    const result = markAllNotificationsReadInList(notificationsRef.current);
+    notificationsRef.current = result.notifications;
+    setNotifications(result.notifications);
     setUnreadCount(0);
+    if (activeUserIdRef.current) {
+      void offlineStore.saveNotifications(activeUserIdRef.current, result.notifications, 0);
+    }
     try {
       await apiClient.markAllNotificationsRead();
-    } catch {
-      if (activeUserIdRef.current) {
+    } catch (err) {
+      if (
+        activeUserIdRef.current &&
+        !(err instanceof ApiError && err.status && err.status < 500 && err.status !== 408 && err.status !== 429)
+      ) {
         const q = await offlineStore.enqueueSafeMutation(
           activeUserIdRef.current,
           'MARK_ALL_NOTIFICATIONS_READ',
@@ -1140,12 +1795,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [lastSyncedAt, isOnline]
   );
 
+  const localizedFreshnessLabel = useMemo(
+    () => formatDataFreshnessLabel(lastSyncedAt, isOnline, language, i18n.t.bind(i18n)),
+    [lastSyncedAt, isOnline, language]
+  );
+
   const clearJustBoarded = useCallback(() => setJustBoardedBookingId(null), []);
+  const clearPendingPushTap = useCallback(() => setPendingPushTap(null), []);
   const dismissBanner = useCallback(() => setBannerNotification(null), []);
 
   const value = useMemo<AppContextValue>(
     () => ({
       isHydrating,
+      hydrationError,
+      retryHydration,
       token,
       user,
       language,
@@ -1161,12 +1824,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       simulationClock,
       notifications,
       unreadCount,
+      notificationsLoading,
+      notificationsError,
       recentSearches,
       isRealtimeConnected,
       isOnline,
       isStaleData: freshness.isStale,
       lastSyncedAt,
-      dataFreshnessLabel: freshness.statusLabel,
+      dataFreshnessLabel: localizedFreshnessLabel,
       pendingOfflineActionsCount,
       orchestrationByBooking,
       recoveryByBooking,
@@ -1177,6 +1842,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       requestPhoneOtp,
       verifyPhoneOtp,
       authenticateWithFirebasePhoneToken,
+      requestEmailOtp,
+      verifyEmailOtp,
+      authenticateWithGoogleToken,
+      clerkEnabled: clerk.clerkEnabled,
+      requestClerkEmailOtp,
+      verifyClerkEmailOtp,
+      signInWithClerkGoogle,
       continueAsGuest,
       signOut,
       setLanguage,
@@ -1197,9 +1869,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       markNotificationRead,
       markAllNotificationsRead,
       addRecentSearch,
+      notificationPermission,
+      locationPermission,
+      pushDeviceSynced,
+      pushServerStatus,
+      pendingPushTap,
+      clearPendingPushTap,
+      refreshDevicePermissions,
+      requestDeviceNotificationPermission,
+      requestDeviceLocationPermission,
+      syncPushDeviceRegistration,
     }),
     [
       isHydrating,
+      hydrationError,
+      retryHydration,
       token,
       user,
       language,
@@ -1214,12 +1898,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       simulationClock,
       notifications,
       unreadCount,
+      notificationsLoading,
+      notificationsError,
       recentSearches,
       isRealtimeConnected,
       isOnline,
       freshness.isStale,
       lastSyncedAt,
-      freshness.statusLabel,
+      localizedFreshnessLabel,
       pendingOfflineActionsCount,
       orchestrationByBooking,
       recoveryByBooking,
@@ -1230,6 +1916,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       requestPhoneOtp,
       verifyPhoneOtp,
       authenticateWithFirebasePhoneToken,
+      requestEmailOtp,
+      verifyEmailOtp,
+      authenticateWithGoogleToken,
+      clerk.clerkEnabled,
+      requestClerkEmailOtp,
+      verifyClerkEmailOtp,
+      signInWithClerkGoogle,
       continueAsGuest,
       signOut,
       setLanguage,
@@ -1250,6 +1943,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       markNotificationRead,
       markAllNotificationsRead,
       addRecentSearch,
+      notificationPermission,
+      locationPermission,
+      pushDeviceSynced,
+      pushServerStatus,
+      pendingPushTap,
+      clearPendingPushTap,
+      refreshDevicePermissions,
+      requestDeviceNotificationPermission,
+      requestDeviceLocationPermission,
+      syncPushDeviceRegistration,
     ]
   );
 

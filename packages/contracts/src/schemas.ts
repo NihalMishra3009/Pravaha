@@ -63,6 +63,22 @@ export const firebasePhoneSchema = z.object({
   preferredLanguage: z.enum(['en', 'hi', 'gu', 'mr']).optional(),
 });
 
+export const emailOtpRequestSchema = z.object({
+  email: z.string().trim().email('Enter a valid email address.').max(255),
+});
+
+export const emailOtpVerifySchema = z.object({
+  email: z.string().trim().email('Enter a valid email address.').max(255),
+  otp: z.string().regex(/^\d{6}$/, 'OTP must be a 6-digit code'),
+  fullName: z.string().trim().min(2).max(120).optional(),
+  preferredLanguage: z.enum(['en', 'hi', 'gu', 'mr']).optional(),
+});
+
+export const googleAuthSchema = z.object({
+  idToken: z.string().min(20),
+  preferredLanguage: z.enum(['en', 'hi', 'gu', 'mr']).optional(),
+});
+
 // Corridor Search Schemas
 export const searchQuerySchema = z.object({
   from: z.string().min(2).max(10),
@@ -352,3 +368,20 @@ export const createShareLinkSchema = z.object({
   expiresInHours: z.coerce.number().min(0.25).max(48).default(6),
   label: z.string().trim().min(1).max(80).optional(),
 });
+
+// Native Android Push Notification Device Registration Schemas
+export const pushDeviceRegisterSchema = z.object({
+  fcmToken: z.string().trim().min(20).max(512),
+  platform: z.enum(['android', 'ios', 'web']).default('android'),
+  appVersion: z.string().trim().max(40).optional(),
+  deviceModel: z.string().trim().max(120).optional(),
+  osVersion: z.string().trim().max(40).optional(),
+  notificationsPermissionGranted: z.boolean().optional(),
+});
+
+export const pushDeviceUnregisterSchema = z
+  .object({
+    fcmToken: z.string().trim().min(20).max(512).optional(),
+  })
+  .optional()
+  .default({});

@@ -4,6 +4,7 @@ import { io, Socket } from 'socket.io-client';
 export type RealtimeEnvelope = RealtimeEventEnvelope;
 export type RealtimeEventListener = (envelope: RealtimeEnvelope) => void;
 export type RealtimeConnectionListener = (connected: boolean) => void;
+export type RealtimeTokenProvider = (forceRefresh?: boolean) => Promise<string | null>;
 
 export class RealtimeClientCore {
   private socket: Socket | null = null;
@@ -12,13 +13,18 @@ export class RealtimeClientCore {
   private subscribedSchedules = new Set<number>();
   private subscribedRuns = new Set<number>();
   private currentToken: string | null = null;
+  private tokenProvider: RealtimeTokenProvider | null = null;
   private isConnected = false;
   private lastEventSeq = 0;
 
   constructor(private readonly getBaseUrl: () => string) {}
 
+  setTokenProvider(provider: RealtimeTokenProvider | null) {
+    this.tokenProvider = provider;
+  }
+
   connect(token: string | null) {
-    if (!token) {
+    if (!token && !this.tokenProvider) {
       this.disconnect();
       return;
     }
@@ -37,7 +43,15 @@ export class RealtimeClientCore {
       reconnectionAttempts: Infinity,
       reconnectionDelay: 1500,
       reconnectionDelayMax: 8000,
-      auth: { token },
+      auth: (cb) => {
+        if (this.tokenProvider) {
+          void this.tokenProvider(true)
+            .then((fresh) => cb({ token: fresh ?? this.currentToken ?? '' }))
+            .catch(() => cb({ token: this.currentToken ?? '' }));
+          return;
+        }
+        cb({ token: this.currentToken ?? '' });
+      },
     });
 
     this.socket.on('connect', () => {

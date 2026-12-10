@@ -1,43 +1,46 @@
-import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import Animated, { FadeInUp, FadeOutUp } from 'react-native-reanimated';
+import Animated, { FadeInUp, FadeOutUp, useReducedMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useApp } from '../context/AppContext';
 import { formatLocalizedNotification } from '../i18n/notificationFormatter';
-import { COLORS, RADII, SHADOWS, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { COLORS, MOTION, RADII, SHADOWS, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { AppIcon } from './AppIcon';
 
 export const InAppAlertBanner: React.FC<{ onPress?: () => void }> = ({ onPress }) => {
   const { t } = useTranslation();
-  const { bannerNotification, dismissBanner } = useApp();
+  const { language, bannerNotification, dismissBanner } = useApp();
   const insets = useSafeAreaInsets();
+  const reducedMotion = useReducedMotion();
 
   useEffect(() => {
     if (!bannerNotification) return;
-    const t = setTimeout(dismissBanner, 4500);
-    return () => clearTimeout(t);
+    const timer = setTimeout(dismissBanner, 4500);
+    return () => clearTimeout(timer);
   }, [bannerNotification, dismissBanner]);
 
   if (!bannerNotification) return null;
 
-  const formatted = formatLocalizedNotification(bannerNotification, t);
+  const formatted = formatLocalizedNotification(bannerNotification, t, language);
 
   return (
     <Animated.View
-      entering={FadeInUp.duration(260)}
-      exiting={FadeOutUp.duration(200)}
-      style={[styles.wrapper, { top: insets.top + 8 }]}
+      entering={reducedMotion ? undefined : FadeInUp.duration(MOTION.standard)}
+      exiting={reducedMotion ? undefined : FadeOutUp.duration(MOTION.fast)}
+      style={[styles.wrapper, { top: insets.top + SPACING.sm }]}
     >
       <Pressable
         onPress={() => {
           dismissBanner();
           onPress?.();
         }}
-        style={styles.banner}
+        accessibilityRole="button"
+        accessibilityLabel={`${formatted.title}. ${formatted.body}`}
+        style={({ pressed }) => [styles.banner, pressed && styles.bannerPressed]}
       >
         <View style={styles.iconWrap}>
-          <Ionicons name="notifications" size={18} color={COLORS.bg} />
+          <AppIcon name="bell" size={18} color={COLORS.white} />
         </View>
         <View style={styles.body}>
           <Text style={styles.title} numberOfLines={1}>
@@ -47,8 +50,17 @@ export const InAppAlertBanner: React.FC<{ onPress?: () => void }> = ({ onPress }
             {formatted.body}
           </Text>
         </View>
-        <Pressable onPress={dismissBanner} hitSlop={10}>
-          <Ionicons name="close" size={18} color={COLORS.textSecondary} />
+        <Pressable
+          onPress={(e) => {
+            e.stopPropagation();
+            dismissBanner();
+          }}
+          hitSlop={12}
+          style={styles.closeBtn}
+          accessibilityRole="button"
+          accessibilityLabel={t('common.close')}
+        >
+          <AppIcon name="x" size={18} color={COLORS.textSecondary} />
         </Pressable>
       </Pressable>
     </Animated.View>
@@ -66,18 +78,21 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: SPACING.md,
-    backgroundColor: COLORS.elevated,
+    backgroundColor: COLORS.background,
     borderRadius: RADII.lg,
-    borderWidth: 1,
-    borderColor: COLORS.accentBorder,
+    borderWidth: 1.5,
+    borderColor: COLORS.primary,
     padding: SPACING.md,
     ...SHADOWS.elevated,
   },
+  bannerPressed: {
+    backgroundColor: COLORS.surfaceTint,
+  },
   iconWrap: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: COLORS.accent,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: COLORS.primary,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -86,11 +101,17 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   title: {
-    ...TYPOGRAPHY.h3,
+    ...TYPOGRAPHY.label,
     color: COLORS.textPrimary,
   },
   message: {
     ...TYPOGRAPHY.caption,
     color: COLORS.textSecondary,
+  },
+  closeBtn: {
+    width: 32,
+    height: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

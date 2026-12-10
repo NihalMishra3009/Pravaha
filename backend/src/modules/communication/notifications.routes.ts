@@ -1,7 +1,13 @@
+import {
+  pushDeviceRegisterSchema,
+  pushDeviceUnregisterSchema,
+} from '@pravaha/contracts/schemas';
 import { Router } from 'express';
 import { requireAuth } from '../../middleware/auth';
 import { requireUuidParam } from '../../middleware/validateParams';
-import { notificationService } from './notification.service';
+import { outboxDispatcher } from '../../realtime/outbox';
+import { fcmPushService } from './fcmPush.service';
+import { createNotification, notificationService } from './notification.service';
 
 const router = Router();
 
@@ -9,6 +15,71 @@ router.get('/', requireAuth, async (req, res, next) => {
   try {
     const result = await notificationService.listUserNotifications(req.user!.userId);
     res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/push-status', requireAuth, async (req, res, next) => {
+  try {
+    const status = await fcmPushService.getUserPushStatus(req.user!.userId);
+    res.json(status);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/devices/register', requireAuth, async (req, res, next) => {
+  try {
+    const body = pushDeviceRegisterSchema.parse(req.body);
+    const result = await fcmPushService.registerDeviceToken(req.user!.userId, body);
+    res.status(200).json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/devices/unregister', requireAuth, async (req, res, next) => {
+  try {
+    const body = pushDeviceUnregisterSchema.parse(req.body ?? {});
+    const result = await fcmPushService.unregisterDeviceToken(req.user!.userId, body.fcmToken);
+    res.status(200).json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete('/devices', requireAuth, async (req, res, next) => {
+  try {
+    const body = pushDeviceUnregisterSchema.parse(req.body ?? {});
+    const result = await fcmPushService.unregisterDeviceToken(req.user!.userId, body.fcmToken);
+    res.status(200).json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/test-push', requireAuth, async (req, res, next) => {
+  try {
+    const userId = req.user!.userId;
+    const dedupeKey = `SELF_TEST_PUSH:${userId}:${Date.now()}`;
+    const created = await createNotification({
+      userId,
+      eventType: 'BOOKING_CONFIRMED',
+      priority: 'HIGH',
+      title: 'PRAVAHA — Test Notification',
+      body: 'Native Android notification delivery check for your PRAVAHA account.',
+      metadata: {
+        testNotification: true,
+      },
+      dedupeKey,
+    });
+    await outboxDispatcher.drainPending();
+    const status = await fcmPushService.getUserPushStatus(userId);
+    res.status(200).json({
+      notificationId: created.notification?.id ?? null,
+      pushStatus: status,
+    });
   } catch (err) {
     next(err);
   }

@@ -1,21 +1,30 @@
-import { Ionicons } from '@expo/vector-icons';
 import type { JourneyShareLinkDto } from '@pravaha/contracts';
 import { RouteProp, useNavigation, useRoute } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ActivityIndicator, Alert, Share, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 import { AppButton } from '../components/AppButton';
 import { AppCard } from '../components/AppCard';
+import { AppIcon } from '../components/AppIcon';
+import { BrandGradientBar } from '../components/BrandGradientBar';
+import { PravahaLogo } from '../components/PravahaLogo';
 import { QrCodeMatrix } from '../components/QrCodeMatrix';
 import { ScreenContainer } from '../components/ScreenContainer';
+import { LoadingStateView, OfflineBannerCard } from '../components/StateFeedbackCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { getLocalizedJourneyStateMeta } from '../constants/journeyStates';
 import { getStationLocalizedName } from '../constants/stations';
 import { useApp } from '../context/AppContext';
+import {
+  formatLocaleDate,
+  formatLocaleNumber,
+  formatLocaleTime,
+  localizeDigits,
+} from '../i18n/localeFormat';
 import { RootStackParamList } from '../navigation/types';
 import { apiClient } from '../services/apiClient';
-import { COLORS, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { COLORS, FONT_FAMILIES, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
 import { BookingDetail } from '../types/models';
 
 type QrRoute = RouteProp<RootStackParamList, 'QrTicket'>;
@@ -27,6 +36,7 @@ export const QrTicketScreen: React.FC = () => {
   const navigation = useNavigation<QrNav>();
   const { bookingId } = route.params;
   const {
+    language,
     bookings,
     isOnline,
     dataFreshnessLabel,
@@ -76,7 +86,7 @@ export const QrTicketScreen: React.FC = () => {
     if (!isOnline) {
       setValidationResult({
         valid: false,
-        message: 'Authoritative gate verification requires live connectivity. Cached QR remains valid for visual station display.',
+        message: t('qrTicket.offlineVerifyBlocked'),
       });
       return;
     }
@@ -106,9 +116,7 @@ export const QrTicketScreen: React.FC = () => {
   if (loading || !booking) {
     return (
       <ScreenContainer title={t('qrTicket.title')} onBack={() => navigation.goBack()}>
-        <View style={styles.center}>
-          <ActivityIndicator size="large" color={COLORS.accent} />
-        </View>
+        <LoadingStateView />
       </ScreenContainer>
     );
   }
@@ -126,19 +134,21 @@ export const QrTicketScreen: React.FC = () => {
     if (!booking) return;
     setSharing(true);
     try {
-      const created = await createShareLink(booking.id, 6, 'Family Live Track');
+      const created = await createShareLink(booking.id, 6, t('qrTicket.shareLabel'));
       setShareLinks((prev) => [created.shareLink, ...prev]);
       setShareNote(
-        created.urlGuidance ||
-          (created.isLocalDevUrl
-            ? 'Local dev URL generated. Forward port 5173 over USB (`adb reverse tcp:5173 tcp:5173`) or set PUBLIC_WEB_URL.'
-            : null)
+        created.urlGuidance || (created.isLocalDevUrl ? t('qrTicket.localDevUrlNote') : null)
       );
       await Share.share({
-        message: `Track my PRAVAHA Bullet Train #${booking.trainNumber} (${booking.origin.code} -> ${booking.destination.code}): ${created.shareUrl}`,
+        message: t('qrTicket.shareMessage', {
+          number: localizeDigits(booking.trainNumber, language),
+          origin: booking.origin.code,
+          dest: booking.destination.code,
+          url: created.shareUrl,
+        }),
       });
     } catch (e) {
-      Alert.alert('Share Link Error', (e as Error).message);
+      Alert.alert(t('qrTicket.shareLinkError'), (e as Error).message);
     } finally {
       setSharing(false);
     }
@@ -149,7 +159,7 @@ export const QrTicketScreen: React.FC = () => {
       await revokeShareLink(shareId);
       setShareLinks((prev) => prev.map((s) => (s.id === shareId ? { ...s, isActive: false } : s)));
     } catch (e) {
-      Alert.alert('Revoke Failed', (e as Error).message);
+      Alert.alert(t('qrTicket.revokeFailed'), (e as Error).message);
     }
   };
 
@@ -160,27 +170,30 @@ export const QrTicketScreen: React.FC = () => {
       onBack={() => navigation.goBack()}
     >
       {!isOnline ? (
-        <AppCard>
-          <Text style={styles.payloadHint}>
-            {dataFreshnessLabel} • Offline signed QR available for display; station gate scan verifies online.
-          </Text>
-        </AppCard>
+        <OfflineBannerCard text={`${dataFreshnessLabel} • ${t('qrTicket.offlineQrBanner')}`} />
       ) : null}
-      <AppCard elevated highlighted style={styles.ticketCard}>
+
+      <AppCard elevated style={styles.ticketCard}>
+        <BrandGradientBar height={4} style={styles.cardTopAccent} />
         <View style={styles.topRow}>
-          <View style={{ flex: 1, paddingRight: SPACING.sm }}>
-            <Text style={styles.brandTag}>{t('qrTicket.brandTag')}</Text>
-            <Text style={styles.trainHeader}>
-              #{booking.trainNumber} • {booking.trainName}
-            </Text>
+          <View style={styles.brandHeaderCol}>
+            <PravahaLogo symbolHeight={24} showWordmark={false} style={{ padding: 0 }} />
+            <View style={styles.flex}>
+              <Text style={styles.brandTag}>{t('qrTicket.brandTag')}</Text>
+              <Text style={styles.trainHeader}>
+                #{localizeDigits(booking.trainNumber, language)} • {booking.trainName}
+              </Text>
+            </View>
           </View>
           <StatusBadge
             label={t(`qrTicket.ticketStatus.${ticketStatusKey}`, {
               defaultValue: ticketStatusKey,
             })}
-            color={booking.ticket?.status === 'CANCELLED' ? COLORS.error : COLORS.accent}
+            color={booking.ticket?.status === 'CANCELLED' ? COLORS.error : COLORS.success}
             backgroundColor={
-              booking.ticket?.status === 'CANCELLED' ? COLORS.errorMuted : COLORS.accentMuted
+              booking.ticket?.status === 'CANCELLED'
+                ? COLORS.errorBackground
+                : COLORS.successBackground
             }
           />
         </View>
@@ -196,19 +209,19 @@ export const QrTicketScreen: React.FC = () => {
         <View style={styles.dashedDivider} />
 
         <View style={styles.routeBlock}>
-          <View>
+          <View style={styles.flex}>
             <Text style={styles.stationCode}>{booking.origin.code}</Text>
             <Text style={styles.stationName}>{originDisplay}</Text>
             <Text style={styles.timeText}>
-              {t('common.dep')} {booking.origin.departureTime}
+              {t('common.dep')} {formatLocaleTime(booking.origin.departureTime, language)}
             </Text>
           </View>
-          <Ionicons name="flash" size={20} color={COLORS.accent} />
-          <View style={styles.right}>
+          <AppIcon name="arrow-right" size={20} color={COLORS.primary} />
+          <View style={[styles.flex, styles.right]}>
             <Text style={styles.stationCode}>{booking.destination.code}</Text>
             <Text style={styles.stationName}>{destDisplay}</Text>
             <Text style={styles.timeText}>
-              {t('common.arr')} {booking.destination.arrivalTime}
+              {t('common.arr')} {formatLocaleTime(booking.destination.arrivalTime, language)}
             </Text>
           </View>
         </View>
@@ -216,12 +229,12 @@ export const QrTicketScreen: React.FC = () => {
         <View style={styles.metaGrid}>
           <View style={styles.metaCell}>
             <Text style={styles.metaLabel}>{t('qrTicket.dateLabel')}</Text>
-            <Text style={styles.metaVal}>{booking.travelDate}</Text>
+            <Text style={styles.metaVal}>{formatLocaleDate(booking.travelDate, language)}</Text>
           </View>
           <View style={styles.metaCell}>
             <Text style={styles.metaLabel}>{t('qrTicket.platformLabel')}</Text>
             <Text style={styles.metaValAccent}>
-              {t('common.platformShort')} {booking.assignedPlatform}
+              {t('common.platformShort')} {formatLocaleNumber(booking.assignedPlatform, language)}
             </Text>
           </View>
           <View style={styles.metaCell}>
@@ -239,7 +252,10 @@ export const QrTicketScreen: React.FC = () => {
             <View key={p.id} style={styles.paxRow}>
               <Text style={styles.paxName}>{p.fullName}</Text>
               <Text style={styles.paxSeat}>
-                {t('qrTicket.coachSeat', { coach: p.coachCode, seat: p.seatNumber })}
+                {t('qrTicket.coachSeat', {
+                  coach: p.coachCode,
+                  seat: localizeDigits(p.seatNumber, language),
+                })}
               </Text>
             </View>
           ))}
@@ -249,19 +265,22 @@ export const QrTicketScreen: React.FC = () => {
       {validationResult ? (
         <AppCard
           style={{
-            borderColor: validationResult.valid ? COLORS.accent : COLORS.error,
+            borderColor: validationResult.valid ? COLORS.success : COLORS.error,
+            backgroundColor: validationResult.valid
+              ? COLORS.successBackground
+              : COLORS.errorBackground,
           }}
         >
           <View style={styles.valRow}>
-            <Ionicons
-              name={validationResult.valid ? 'shield-checkmark' : 'alert-circle'}
+            <AppIcon
+              name={validationResult.valid ? 'shield-check' : 'alert-circle'}
               size={22}
-              color={validationResult.valid ? COLORS.accent : COLORS.error}
+              color={validationResult.valid ? COLORS.success : COLORS.error}
             />
             <Text
               style={[
                 styles.valText,
-                { color: validationResult.valid ? COLORS.accent : COLORS.error },
+                { color: validationResult.valid ? COLORS.success : COLORS.error },
               ]}
             >
               {validationResult.message}
@@ -275,7 +294,7 @@ export const QrTicketScreen: React.FC = () => {
         variant="secondary"
         onPress={() => void handleVerifyQr()}
         loading={validating}
-        icon={<Ionicons name="shield-checkmark-outline" size={18} color={COLORS.accent} />}
+        icon={<AppIcon name="shield-check" size={18} color={COLORS.primary} />}
       />
 
       {booking.journeyState === 'ONBOARD' ||
@@ -284,41 +303,42 @@ export const QrTicketScreen: React.FC = () => {
         <AppButton
           title={t('qrTicket.openLiveBtn')}
           onPress={() => navigation.navigate('MainTabs', { screen: 'JourneyTab' })}
-          icon={<Ionicons name="navigate-outline" size={18} color={COLORS.bg} />}
+          icon={<AppIcon name="navigation" size={18} color={COLORS.white} />}
         />
       ) : (
         <AppButton
           title={t('qrTicket.goBoardingBtn')}
           onPress={() => navigation.navigate('PlatformBoarding', { bookingId: booking.id })}
-          icon={<Ionicons name="enter-outline" size={18} color={COLORS.bg} />}
+          icon={<AppIcon name="log-in" size={18} color={COLORS.white} />}
         />
       )}
 
       {booking.journeyState !== 'CANCELLED' && booking.journeyState !== 'COMPLETED' ? (
-        <AppCard>
-          <Text style={styles.trainHeader}>Share Live Journey Status</Text>
-          <Text style={styles.payloadHint}>
-            Expiring read-only link for family (train & ETA only; excludes ticket QR, ref & contact info).
-          </Text>
+        <AppCard variant="secondary" style={styles.shareCard}>
+          <Text style={styles.trainHeader}>{t('qrTicket.shareTitle')}</Text>
+          <Text style={styles.shareSub}>{t('qrTicket.shareSubtitle')}</Text>
           <AppButton
-            title="Create & Share Live Link (6h)"
+            title={t('qrTicket.shareBtn')}
             variant="secondary"
             loading={sharing}
             onPress={() => void handleCreateShareLink()}
-            icon={<Ionicons name="share-social-outline" size={18} color={COLORS.accent} />}
+            icon={<AppIcon name="share" size={18} color={COLORS.primary} />}
           />
           {shareNote ? <Text style={styles.payloadHint}>{shareNote}</Text> : null}
           {shareLinks.filter((l) => l.isActive).map((l) => (
-            <View key={l.id} style={styles.paxRow}>
+            <View key={l.id} style={styles.shareLinkRow}>
               <Text style={styles.paxName}>
-                Active until {new Date(l.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                {t('qrTicket.activeUntil', { time: formatLocaleTime(l.expiresAt, language) })}
               </Text>
-              <Text
+              <Pressable
                 onPress={() => void handleRevokeShare(l.id)}
-                style={[styles.paxSeat, { color: COLORS.error }]}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel={t('qrTicket.revokeA11y')}
+                style={styles.revokeBtn}
               >
-                Revoke
-              </Text>
+                <Text style={styles.revokeText}>{t('qrTicket.revokeBtn')}</Text>
+              </Pressable>
             </View>
           ))}
         </AppCard>
@@ -328,56 +348,66 @@ export const QrTicketScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
-  center: {
-    paddingVertical: SPACING.xxxl,
-    alignItems: 'center',
-  },
+  flex: { flex: 1 },
   ticketCard: {
     gap: SPACING.lg,
+    overflow: 'hidden',
+  },
+  cardTopAccent: {
+    marginTop: -SPACING.lg,
+    marginHorizontal: -SPACING.lg,
+    width: undefined,
   },
   topRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-start',
+    gap: SPACING.sm,
+  },
+  brandHeaderCol: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
   },
   brandTag: {
-    ...TYPOGRAPHY.micro,
-    color: COLORS.accent,
+    ...TYPOGRAPHY.captionMedium,
+    color: COLORS.primary,
+    fontWeight: '700',
   },
   trainHeader: {
-    ...TYPOGRAPHY.h3,
+    ...TYPOGRAPHY.cardTitle,
     color: COLORS.textPrimary,
-    marginTop: 2,
   },
   qrSection: {
     alignItems: 'center',
     gap: SPACING.sm,
   },
   ticketCode: {
-    ...TYPOGRAPHY.h3,
+    ...TYPOGRAPHY.label,
     color: COLORS.textPrimary,
     letterSpacing: 1,
   },
   payloadHint: {
     ...TYPOGRAPHY.caption,
-    color: COLORS.textMuted,
+    color: COLORS.textSecondary,
   },
   dashedDivider: {
     borderBottomWidth: 1,
     borderStyle: 'dashed',
-    borderColor: COLORS.border,
+    borderColor: COLORS.controlBorder,
   },
   routeBlock: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: SPACING.sm,
   },
   right: {
     alignItems: 'flex-end',
   },
   stationCode: {
-    fontSize: 24,
-    fontWeight: '800',
+    ...TYPOGRAPHY.pageHeading,
     color: COLORS.textPrimary,
   },
   stationName: {
@@ -385,17 +415,18 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
   },
   timeText: {
-    ...TYPOGRAPHY.caption,
-    color: COLORS.accent,
-    fontWeight: '600',
+    ...TYPOGRAPHY.label,
+    color: COLORS.primary,
     marginTop: 2,
   },
   metaGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: SPACING.sm,
-    backgroundColor: COLORS.bgSecondary,
-    borderRadius: 12,
+    backgroundColor: COLORS.surfaceSecondary,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    borderColor: COLORS.border,
     padding: SPACING.md,
   },
   metaCell: {
@@ -403,16 +434,16 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   metaLabel: {
-    ...TYPOGRAPHY.micro,
-    color: COLORS.textMuted,
+    ...TYPOGRAPHY.captionMedium,
+    color: COLORS.textSecondary,
   },
   metaVal: {
-    ...TYPOGRAPHY.h3,
+    ...TYPOGRAPHY.label,
     color: COLORS.textPrimary,
   },
   metaValAccent: {
-    ...TYPOGRAPHY.h3,
-    color: COLORS.accent,
+    ...TYPOGRAPHY.label,
+    color: COLORS.primary,
   },
   paxList: {
     gap: SPACING.xs,
@@ -420,15 +451,16 @@ const styles = StyleSheet.create({
   paxRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    paddingVertical: 4,
+    alignItems: 'center',
+    paddingVertical: SPACING.xs,
   },
   paxName: {
     ...TYPOGRAPHY.bodyMedium,
     color: COLORS.textPrimary,
   },
   paxSeat: {
-    ...TYPOGRAPHY.bodyMedium,
-    color: COLORS.accent,
+    ...TYPOGRAPHY.label,
+    color: COLORS.primary,
   },
   valRow: {
     flexDirection: 'row',
@@ -438,5 +470,28 @@ const styles = StyleSheet.create({
   valText: {
     flex: 1,
     ...TYPOGRAPHY.bodyMedium,
+  },
+  shareCard: {
+    gap: SPACING.md,
+  },
+  shareSub: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+  },
+  shareLinkRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingTop: SPACING.xs,
+  },
+  revokeBtn: {
+    minHeight: 36,
+    justifyContent: 'center',
+    paddingHorizontal: SPACING.sm,
+  },
+  revokeText: {
+    ...TYPOGRAPHY.label,
+    color: COLORS.error,
+    fontFamily: FONT_FAMILIES.bodySemiBold,
   },
 });

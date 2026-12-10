@@ -16,7 +16,11 @@ import { query, withTransactionRetry } from '../../db/pool';
 import { getRailwayDataProvider } from '../../providers/railway';
 import { enqueueOutboxEvent } from '../../realtime/outbox';
 import { transitionBookingState } from '../journey-lifecycle';
-import { createNotification } from '../communication';
+import {
+  cancelBookingRemindersInTx,
+  createNotification,
+  scheduleBookingRemindersInTx,
+} from '../communication';
 import { ensureTrainRunInTx, formatDateOnly } from '../virtual-railway-engine';
 import { createSignedQrTicket, verifySignedQrTicket } from './qrTicket';
 import { HydratedBookingRow, reservationRepository } from './reservation.repository';
@@ -444,21 +448,58 @@ export class ReservationService {
           userId,
           bookingId: newBookingId,
           trainId: sched.train_id,
+          trainRunId: run.id,
           eventType: 'BOOKING_CONFIRMED',
-          title: `Booking Confirmed • ${bookingRef}`,
-          body: `Your seats (${seatLabels.join(', ')}) on Train ${sched.train_number} (${originCode} → ${destCode}) are confirmed.`,
+          priority: 'HIGH',
+          title: `PRAVAHA — Booking Confirmed • ${bookingRef}`,
+          body: `Your ${sched.train_name} (${sched.train_number}) ticket for ${originCode} → ${destCode} (${seatLabels.join(', ')}) at Platform ${assignedPlatform} is confirmed.`,
+          action: {
+            type: 'OPEN_PLATFORM_BOARDING',
+            labelKey: 'action.view_boarding',
+            params: {
+              bookingId: newBookingId,
+              stationCode: originCode,
+            },
+          },
           metadata: {
             bookingRef,
             trainRunId: run.id,
             trainNumber: sched.train_number,
+            trainName: sched.train_name,
             originCode,
             destCode,
+            platform: assignedPlatform,
+            gate: boardingGate,
             seats: seatLabels,
           },
           dedupeKey: `BOOKING_CONFIRMED:${newBookingId}`,
         },
         client
       );
+
+      const depRes = await client.query<{ scheduled_departure: string }>(
+        `SELECT scheduled_departure
+         FROM train_stops
+         WHERE schedule_id = $1 AND station_id = $2
+         LIMIT 1`,
+        [payload.scheduleId, bounds.fromStationId]
+      );
+      if (depRes.rows[0]?.scheduled_departure) {
+        await scheduleBookingRemindersInTx(client, {
+          userId,
+          bookingId: newBookingId,
+          bookingRef,
+          trainId: sched.train_id,
+          trainRunId: run.id,
+          trainNumber: sched.train_number,
+          originCode,
+          destCode,
+          travelDate: payload.travelDate,
+          departureTimeIst: depRes.rows[0].scheduled_departure,
+          assignedPlatform,
+          boardingGate,
+        });
+      }
 
       return { bookingId: newBookingId, idempotentReplay: false };
     });
@@ -689,6 +730,40 @@ export class ReservationService {
 
       await reservationRepository.releaseBookingSeatSegments(client, bookingId);
       await client.query(`UPDATE tickets SET status = 'CANCELLED' WHERE booking_id = $1`, [bookingId]);
+      await cancelBookingRemindersInTx(client, bookingId);
+
+      const cancelInfo = await client.query<{
+        booking_ref: string;
+        train_id: number;
+        train_number: string;
+      }>(
+        `SELECT b.booking_ref, s.train_id, t.train_number
+         FROM bookings b
+         JOIN schedules s ON s.id = b.schedule_id
+         JOIN trains t ON t.id = s.train_id
+         WHERE b.id = $1`,
+        [bookingId]
+      );
+      if (cancelInfo.rows[0]) {
+        await createNotification(
+          {
+            userId,
+            bookingId,
+            trainId: cancelInfo.rows[0].train_id,
+            trainRunId: lookup.rows[0].train_run_id,
+            eventType: 'BOOKING_CANCELLED',
+            priority: 'HIGH',
+            title: `Booking Cancelled • ${cancelInfo.rows[0].booking_ref}`,
+            body: `Your booking ${cancelInfo.rows[0].booking_ref} for Train ${cancelInfo.rows[0].train_number} has been cancelled and seats released.`,
+            metadata: {
+              bookingRef: cancelInfo.rows[0].booking_ref,
+              trainNumber: cancelInfo.rows[0].train_number,
+            },
+            dedupeKey: `BOOKING_CANCELLED:${bookingId}`,
+          },
+          client
+        );
+      }
 
       await enqueueOutboxEvent(client, {
         aggregateType: 'BOOKING',
