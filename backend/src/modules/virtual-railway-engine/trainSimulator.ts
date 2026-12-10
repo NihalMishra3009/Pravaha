@@ -1,5 +1,6 @@
 import {
   BoardingStatus,
+  Direction,
   RailwayRunSnapshot,
   RunMode,
   SimulationClockDto,
@@ -13,7 +14,12 @@ import { PoolClient } from 'pg';
 import { env } from '../../config/env';
 import { pool, query, withTransactionRetry } from '../../db/pool';
 import { enqueueOutboxEvent } from '../../realtime/outbox';
-import { emitClockUpdate, emitScheduleTelemetry } from '../../realtime/socketServer';
+import {
+  emitClockUpdate,
+  emitScheduleTelemetry,
+  nextRealtimeSeq,
+} from '../../realtime/socketServer';
+import { computeRunGeoPosition } from './geoKinematics';
 import {
   ensureTrainRunInTx,
   formatDateOnly,
@@ -34,6 +40,12 @@ interface JoinedRunRow extends TrainRunRecord {
   train_number: string;
   train_name: string;
   duration_minutes: number;
+  direction?: Direction;
+  origin_code?: string;
+  destination_code?: string;
+  total_distance_km?: number | string;
+  clock_is_running?: boolean | null;
+  clock_version?: string | number | null;
 }
 
 interface ClockRow {
@@ -81,6 +93,20 @@ function toStopSnapshot(row: TrainRunStopRecord): TrainRunStopSnapshot {
 }
 
 function toRunSnapshot(row: JoinedRunRow, stops?: TrainRunStopSnapshot[]): RailwayRunSnapshot {
+  const progressRatio = Number(row.progress_ratio);
+  const currentKm = Number(row.current_km);
+  const geo = computeRunGeoPosition({
+    stops,
+    originCode: row.origin_code,
+    destinationCode: row.destination_code,
+    direction: row.direction,
+    totalDistanceKm:
+      row.total_distance_km !== undefined ? Number(row.total_distance_km) : undefined,
+    progressRatio,
+    currentKm,
+    phase: row.phase,
+  });
+
   return {
     trainRunId: parseInt(String(row.id), 10),
     scheduleId: row.schedule_id,
@@ -89,20 +115,34 @@ function toRunSnapshot(row: JoinedRunRow, stops?: TrainRunStopSnapshot[]): Railw
     trainName: row.train_name,
     runDate: formatDateOnly(row.run_date),
     runMode: row.run_mode,
+    originCode: geo.originCode,
+    destinationCode: geo.destinationCode,
+    direction: geo.direction,
+    totalDistanceKm: geo.totalDistanceKm,
     isRunning: row.is_running,
     speedMultiplier: row.speed_multiplier,
     elapsedSimMinutes: Number(row.elapsed_sim_minutes),
-    progressRatio: Number(row.progress_ratio),
-    currentKm: Number(row.current_km),
-    currentSpeedKmh: row.current_speed_kmh,
+    progressRatio,
+    currentKm,
+    currentSpeedKmh: row.is_running ? row.current_speed_kmh : 0,
     currentStationCode: row.current_station_code,
     nextStationCode: row.next_station_code,
+    currentLatitude: geo.currentLatitude,
+    currentLongitude: geo.currentLongitude,
+    headingDeg: geo.headingDeg,
     etaNextStationMin: Number(row.eta_next_station_min),
     etaDestinationMin: Number(row.eta_destination_min),
     delayMinutes: row.delay_minutes,
     activePlatform: row.active_platform,
     boardingStatus: row.boarding_status as BoardingStatus,
     phase: row.phase,
+    ...(row.clock_is_running !== undefined && row.clock_is_running !== null
+      ? { clockIsRunning: Boolean(row.clock_is_running) }
+      : {}),
+    ...(row.clock_version !== undefined && row.clock_version !== null
+      ? { clockVersion: parseInt(String(row.clock_version), 10) }
+      : {}),
+    eventSeq: nextRealtimeSeq(),
     telemetrySource: row.telemetry_source ?? 'VIRTUAL_ENGINE',
     isSimulated: (row.telemetry_source ?? 'VIRTUAL_ENGINE') === 'VIRTUAL_ENGINE',
     ...(stops ? { stops } : {}),
@@ -245,8 +285,8 @@ export class TrainSimulatorEngine {
 
       const pausedRuns = await client.query<{ id: number }>(
         `UPDATE train_runs
-         SET is_running = FALSE, updated_at = NOW()
-         WHERE run_mode = $1 AND is_running = TRUE
+         SET is_running = FALSE, current_speed_kmh = 0, updated_at = NOW()
+         WHERE run_mode = $1 AND (is_running = TRUE OR current_speed_kmh > 0)
          RETURNING id`,
         [environment]
       );
@@ -598,10 +638,15 @@ export class TrainSimulatorEngine {
 
   async getRunSnapshot(trainRunId: number): Promise<RailwayRunSnapshot | null> {
     const res = await query<JoinedRunRow>(
-      `SELECT tr.*, t.train_number, t.train_name, s.duration_minutes
+      `SELECT tr.*, t.train_number, t.train_name, t.direction, s.duration_minutes,
+              r.origin_station_code as origin_code, r.destination_station_code as destination_code,
+              r.total_distance_km,
+              sc.is_running as clock_is_running, sc.version as clock_version
        FROM train_runs tr
        JOIN trains t ON t.id = tr.train_id
+       JOIN routes r ON r.id = t.route_id
        JOIN schedules s ON s.id = tr.schedule_id
+       LEFT JOIN simulation_clock sc ON sc.environment = tr.run_mode
        WHERE tr.id = $1`,
       [trainRunId]
     );
@@ -636,10 +681,15 @@ export class TrainSimulatorEngine {
     trainRunId: number
   ): Promise<RailwayRunSnapshot | null> {
     const res = await client.query<JoinedRunRow>(
-      `SELECT tr.*, t.train_number, t.train_name, s.duration_minutes
+      `SELECT tr.*, t.train_number, t.train_name, t.direction, s.duration_minutes,
+              r.origin_station_code as origin_code, r.destination_station_code as destination_code,
+              r.total_distance_km,
+              sc.is_running as clock_is_running, sc.version as clock_version
        FROM train_runs tr
        JOIN trains t ON t.id = tr.train_id
+       JOIN routes r ON r.id = t.route_id
        JOIN schedules s ON s.id = tr.schedule_id
+       LEFT JOIN simulation_clock sc ON sc.environment = tr.run_mode
        WHERE tr.id = $1`,
       [trainRunId]
     );
@@ -910,7 +960,7 @@ export class TrainSimulatorEngine {
     const targetRunId = await this.resolveTargetRunId(scheduleId, scope);
     const updated = await withTransactionRetry(async (client) => {
       await client.query(
-        `UPDATE train_runs SET is_running = FALSE, updated_at = NOW() WHERE id = $1`,
+        `UPDATE train_runs SET is_running = FALSE, current_speed_kmh = 0, updated_at = NOW() WHERE id = $1`,
         [targetRunId]
       );
       return (await this.fetchJoinedRunSnapshot(client, targetRunId))!;
@@ -1788,7 +1838,8 @@ export class TrainSimulatorEngine {
         await this.advanceClock(clk.environment, deltaMin);
       }
 
-      // 2. Advance individually started train_runs when clock is paused, on a different date, or before run departure
+      // 2. Advance individually started train_runs ONLY while their environment clock is running
+      //    (on a different date or prior to clock departure); never advance runs when clock is PAUSED.
       const runs = await pool.query<{
         id: number;
         schedule_id: number;
@@ -1799,9 +1850,10 @@ export class TrainSimulatorEngine {
          FROM train_runs tr
          JOIN simulation_clock sc ON sc.environment = tr.run_mode
          WHERE tr.is_running = TRUE
+           AND sc.is_running = TRUE
+           AND tr.phase NOT IN ('ARRIVED', 'CANCELLED')
            AND (
-             sc.is_running = FALSE
-             OR tr.run_date <> sc.active_run_date
+             tr.run_date <> sc.active_run_date
              OR sc.sim_minutes_since_midnight < COALESCE(
                (SELECT MIN(trs.scheduled_departure_min) FROM train_run_stops trs WHERE trs.train_run_id = tr.id),
                0

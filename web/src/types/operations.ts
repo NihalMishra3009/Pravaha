@@ -29,6 +29,8 @@ export interface Station {
   sequenceOrder: number;
   kmFromMumbai: number;
   isUnderground: boolean;
+  latitude: number;
+  longitude: number;
   platformCount: number;
   defaultBoardingGatePrefix: string;
   tagline: string;
@@ -38,6 +40,10 @@ export interface SimulationSnapshot {
   trainRunId?: number;
   runDate?: string;
   runMode?: 'LIVE' | 'SANDBOX';
+  originCode?: string;
+  destinationCode?: string;
+  direction?: 'NORTHBOUND' | 'SOUTHBOUND';
+  totalDistanceKm?: number;
   telemetrySource?: 'VIRTUAL_ENGINE' | 'EXTERNAL_FEED';
   isSimulated?: boolean;
   scheduleId?: number;
@@ -52,12 +58,28 @@ export interface SimulationSnapshot {
   currentSpeedKmh: number;
   currentStationCode: string | null;
   nextStationCode: string | null;
+  currentLatitude?: number;
+  currentLongitude?: number;
+  headingDeg?: number;
   etaNextStationMin: number;
   etaDestinationMin: number;
   delayMinutes: number;
   activePlatform: number;
   boardingStatus: BoardingStatus;
   phase: SimPhase;
+  clockIsRunning?: boolean;
+  clockVersion?: number;
+  eventSeq?: number;
+  stops?: Array<{
+    stopSequence: number;
+    stationCode: string;
+    stationName: string;
+    distanceKm: number;
+    assignedPlatform?: number;
+    assignedGate?: string;
+    stopStatus?: string;
+    boardingWindowStatus?: string;
+  }>;
   updatedAt: string;
 }
 

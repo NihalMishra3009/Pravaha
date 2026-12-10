@@ -1,9 +1,11 @@
+import compression from 'compression';
 import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
 import { env } from './config/env';
 import { pool } from './db/pool';
 import { errorHandler } from './middleware/errorHandler';
+import { apiRateLimiter, authRateLimiter } from './middleware/rateLimit';
 import { authRouter } from './modules/identity-access';
 import {
   ensurePushNotificationsRegistered,
@@ -37,7 +39,9 @@ export function createApp() {
   ensureJourneyRecoveryConsumersRegistered();
   const app = express();
 
+  app.set('trust proxy', 1);
   app.use(helmet());
+  app.use(compression({ threshold: 1024 }));
   app.use(
     cors({
       origin: env.corsOrigin,
@@ -45,6 +49,7 @@ export function createApp() {
     })
   );
   app.use(express.json({ limit: '1mb' }));
+  app.use('/api', apiRateLimiter);
 
   app.get('/health', async (_req, res) => {
     try {
@@ -65,7 +70,7 @@ export function createApp() {
   });
 
   app.use('/api/docs', docsRoutes);
-  app.use('/api/auth', authRouter);
+  app.use('/api/auth', authRateLimiter, authRouter);
   app.use('/api/stations', stationsRouter);
   app.use('/api/stations', stationNavigationPublicRouter);
   app.use('/api/trains', trainsRouter);

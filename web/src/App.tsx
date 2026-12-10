@@ -1,26 +1,46 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import React from 'react';
+import React, { Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { BrandLogo } from './components/BrandLogo';
 import { ShellLayout } from './components/ShellLayout';
 import { OperationsProvider, useOperations } from './context/OperationsContext';
-import { AnnouncementsPage } from './pages/AnnouncementsPage';
-import { BookingsPage } from './pages/BookingsPage';
-import { EventsAuditPage } from './pages/EventsAuditPage';
-import { LandingPage } from './pages/LandingPage';
-import { LiveOperationsMonitorPage } from './pages/LiveOperationsMonitorPage';
-import { LiveTrackingPage } from './pages/LiveTrackingPage';
-import { LoginPage } from './pages/LoginPage';
-import { NotFoundPage } from './pages/NotFoundPage';
-import { OperationsReportsPage } from './pages/OperationsReportsPage';
-import { OverviewPage } from './pages/OverviewPage';
-import { PlatformsPage } from './pages/PlatformsPage';
-import { PublicTrackPage } from './pages/PublicTrackPage';
-import { QrScannerPage } from './pages/QrScannerPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { SimulatorPage } from './pages/SimulatorPage';
-import { TrainDetailPage } from './pages/TrainDetailPage';
-import { TrainsPage } from './pages/TrainsPage';
+
+function lazyPage<K extends string>(
+  loader: () => Promise<Record<K, React.ComponentType<Record<string, never>>>>,
+  exportName: K
+): React.LazyExoticComponent<React.ComponentType<Record<string, never>>> {
+  return React.lazy(async () => {
+    const mod = await loader();
+    return { default: mod[exportName] };
+  });
+}
+
+const AnnouncementsPage = lazyPage(() => import('./pages/AnnouncementsPage'), 'AnnouncementsPage');
+const BookingsPage = lazyPage(() => import('./pages/BookingsPage'), 'BookingsPage');
+const EventsAuditPage = lazyPage(() => import('./pages/EventsAuditPage'), 'EventsAuditPage');
+const LandingPage = lazyPage(() => import('./pages/LandingPage'), 'LandingPage');
+const LiveOperationsMonitorPage = lazyPage(() => import('./pages/LiveOperationsMonitorPage'), 'LiveOperationsMonitorPage');
+const LiveTrackingPage = lazyPage(() => import('./pages/LiveTrackingPage'), 'LiveTrackingPage');
+const LoginPage = lazyPage(() => import('./pages/LoginPage'), 'LoginPage');
+const NotFoundPage = lazyPage(() => import('./pages/NotFoundPage'), 'NotFoundPage');
+const OperationsReportsPage = lazyPage(() => import('./pages/OperationsReportsPage'), 'OperationsReportsPage');
+const OverviewPage = lazyPage(() => import('./pages/OverviewPage'), 'OverviewPage');
+const PlatformsPage = lazyPage(() => import('./pages/PlatformsPage'), 'PlatformsPage');
+const PublicTrackPage = lazyPage(() => import('./pages/PublicTrackPage'), 'PublicTrackPage');
+const QrScannerPage = lazyPage(() => import('./pages/QrScannerPage'), 'QrScannerPage');
+const SettingsPage = lazyPage(() => import('./pages/SettingsPage'), 'SettingsPage');
+const SimulatorPage = lazyPage(() => import('./pages/SimulatorPage'), 'SimulatorPage');
+const TrainDetailPage = lazyPage(() => import('./pages/TrainDetailPage'), 'TrainDetailPage');
+const TrainsPage = lazyPage(() => import('./pages/TrainsPage'), 'TrainsPage');
+
+const RouteLoader: React.FC = () => (
+  <div className="ops-hydrate-shell" style={{ minHeight: '60vh' }}>
+    <div className="ops-hydrate-card">
+      <BrandLogo size={42} showWordmark={false} />
+      <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>Loading module…</div>
+    </div>
+  </div>
+);
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -93,10 +113,12 @@ export const App: React.FC = () => {
     <QueryClientProvider client={queryClient}>
       <OperationsProvider>
         <BrowserRouter>
-          <Routes>
-            <Route path="/track/:token" element={<PublicTrackPage />} />
-            <Route path="*" element={<AppRoutes />} />
-          </Routes>
+          <Suspense fallback={<RouteLoader />}>
+            <Routes>
+              <Route path="/track/:token" element={<PublicTrackPage />} />
+              <Route path="*" element={<AppRoutes />} />
+            </Routes>
+          </Suspense>
         </BrowserRouter>
       </OperationsProvider>
     </QueryClientProvider>

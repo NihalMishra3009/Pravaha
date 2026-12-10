@@ -14,15 +14,18 @@
   "dependencies": {
     "@pravaha/contracts": "file:../packages/contracts",
     "@tanstack/react-query": "^5.66.0",
+    "@types/three": "^0.187.0",
     "@zxing/browser": "^0.2.1",
     "@zxing/library": "^0.23.0",
     "jsqr": "^1.4.0",
     "lucide-react": "^0.475.0",
+    "maplibre-gl": "^6.21.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-router-dom": "^7.2.0",
     "recharts": "^2.15.1",
-    "socket.io-client": "^4.8.1"
+    "socket.io-client": "^4.8.1",
+    "three": "^0.187.0"
   },
   "devDependencies": {
     "@types/react": "^19.0.8",

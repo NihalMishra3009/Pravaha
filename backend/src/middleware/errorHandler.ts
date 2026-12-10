@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response } from 'express';
 import { ZodError } from 'zod';
+import { env } from '../config/env';
 import { JourneyTransitionError } from '../modules/journey-lifecycle';
 
 function isZodError(err: unknown): err is ZodError {
@@ -47,8 +48,12 @@ export function errorHandler(
   if (status >= 500) {
     console.error('[API Error]', err);
   }
+  const safeMessage =
+    status >= 500 && env.nodeEnv === 'production'
+      ? 'Internal server error'
+      : err.message || 'Internal server error';
   res.status(status).json({
-    error: err.message || 'Internal server error',
+    error: safeMessage,
     ...(pgCode && status < 500 ? { code: pgCode } : {}),
   });
 }

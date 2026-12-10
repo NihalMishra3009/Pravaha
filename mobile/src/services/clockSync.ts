@@ -85,19 +85,34 @@ export function reconcileRunSimulation(
     return normalizedIncoming;
   }
 
-  const prevMs = Date.parse(prev.updatedAt);
-  const incMs = Date.parse(normalizedIncoming.updatedAt);
-  if (Number.isFinite(prevMs) && Number.isFinite(incMs) && incMs < prevMs) {
-    return prev;
-  }
-
   const isReset = normalizedIncoming.phase === 'SCHEDULED' && normalizedIncoming.elapsedSimMinutes === 0;
-  if (
-    !isReset &&
-    prev.phase !== 'SCHEDULED' &&
-    normalizedIncoming.elapsedSimMinutes < prev.elapsedSimMinutes
-  ) {
-    return prev;
+  const isCancelled = normalizedIncoming.phase === 'CANCELLED';
+
+  if (!isReset && !isCancelled) {
+    if (
+      typeof normalizedIncoming.eventSeq === 'number' &&
+      typeof prev.eventSeq === 'number' &&
+      normalizedIncoming.eventSeq < prev.eventSeq
+    ) {
+      return prev;
+    }
+
+    if (prev.phase === 'ARRIVED' && normalizedIncoming.phase !== 'ARRIVED') {
+      return prev;
+    }
+
+    const prevMs = Date.parse(prev.updatedAt);
+    const incMs = Date.parse(normalizedIncoming.updatedAt);
+    if (Number.isFinite(prevMs) && Number.isFinite(incMs) && incMs < prevMs) {
+      return prev;
+    }
+
+    if (
+      prev.phase !== 'SCHEDULED' &&
+      normalizedIncoming.elapsedSimMinutes < prev.elapsedSimMinutes
+    ) {
+      return prev;
+    }
   }
 
   return normalizedIncoming;

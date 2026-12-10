@@ -16,6 +16,9 @@ async function bootstrap() {
 
   const app = createApp();
   const server = http.createServer(app);
+  server.requestTimeout = 30000;
+  server.headersTimeout = 35000;
+  server.keepAliveTimeout = 65000;
   const railwayProvider = getRailwayDataProvider();
   initSocketServer(server);
   await outboxDispatcher.start();

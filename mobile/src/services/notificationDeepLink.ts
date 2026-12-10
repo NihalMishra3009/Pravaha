@@ -86,6 +86,14 @@ export function parseDeepLinkPayload(url: string): RawPushTapPayload | null {
       deepLink: cleaned,
     };
   }
+  const liveMatch = /^pravaha:\/\/live(?:-journey)?(?:\/([^/?#]+))?/i.exec(cleaned);
+  if (liveMatch) {
+    return {
+      actionType: 'OPEN_LIVE_JOURNEY',
+      ...(liveMatch[1] ? { bookingId: liveMatch[1] } : {}),
+      deepLink: cleaned,
+    };
+  }
   if (/^pravaha:\/\/notifications/i.test(cleaned)) {
     return { deepLink: cleaned };
   }

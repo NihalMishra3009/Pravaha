@@ -5,6 +5,16 @@ import { env } from '../config/env';
 import { AuthPayload, verifyRequestAuthToken } from '../middleware/auth';
 
 let io: SocketIOServer | null = null;
+let lastRealtimeSeq = Date.now();
+
+export function nextRealtimeSeq(): number {
+  lastRealtimeSeq = Math.max(lastRealtimeSeq + 1, Date.now());
+  return lastRealtimeSeq;
+}
+
+export function getCurrentRealtimeSeq(): number {
+  return lastRealtimeSeq;
+}
 
 function extractHandshakeToken(socket: Socket): string | null {
   const authToken = socket.handshake.auth?.token;
@@ -30,6 +40,9 @@ export function initSocketServer(httpServer: HttpServer): SocketIOServer {
       methods: ['GET', 'POST', 'PATCH', 'DELETE'],
     },
     transports: ['websocket', 'polling'],
+    perMessageDeflate: {
+      threshold: 1024,
+    },
   });
 
   // Enforce authenticated JWT (Clerk session JWT or PRAVAHA Guest/Ops HS256 JWT) on Socket.IO
@@ -144,12 +157,23 @@ export function emitScheduleTelemetry(
   trainRunId?: number
 ): void {
   if (!io) return;
+  const rawSim =
+    payload.simulation && typeof payload.simulation === 'object'
+      ? (payload.simulation as Record<string, unknown>)
+      : null;
+  const seq =
+    rawSim && typeof rawSim.eventSeq === 'number' ? rawSim.eventSeq : nextRealtimeSeq();
+  const enrichedPayload = rawSim
+    ? { ...payload, simulation: { ...rawSim, eventSeq: seq } }
+    : payload;
   const envelope = {
     eventType: 'TRAIN_POSITION_UPDATED',
     scheduleId,
     ...(trainRunId !== undefined ? { trainRunId } : {}),
+    ...(rawSim && typeof rawSim.runDate === 'string' ? { runDate: rawSim.runDate } : {}),
+    ...(rawSim && typeof rawSim.runMode === 'string' ? { runMode: rawSim.runMode } : {}),
     timestamp: new Date().toISOString(),
-    payload,
+    payload: enrichedPayload,
   };
   let target = io.to(`schedule:${scheduleId}`).to('operations');
   if (trainRunId !== undefined) {

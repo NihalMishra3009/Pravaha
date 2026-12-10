@@ -758,9 +758,18 @@ describe('Phase 2 — Core Railway Infrastructure, Concurrency & Virtual Engine 
         });
       });
       await new Promise<void>((resolve) => ws2.addEventListener('open', () => resolve(), { once: true }));
+      const joinedAck = new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 600);
+        ws2.addEventListener('message', (ev) => {
+          if (String(ev.data).startsWith('40')) {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+      });
       // Socket.IO handshake ack
       ws2.send('40');
-      await new Promise((r) => setTimeout(r, 80));
+      await joinedAck;
 
       await withTransaction(async (client) => {
         await enqueueOutboxEvent(client, {

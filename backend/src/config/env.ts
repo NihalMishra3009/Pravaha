@@ -6,10 +6,20 @@ dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 export const DEFAULT_JWT_SECRET = 'mahsr_dev_jwt_secret_change_in_production';
 export const DEFAULT_QR_SIGNING_SECRET = 'mahsr_dev_qr_hmac_secret_change_in_production';
 
+export function resolveCorsOrigin(rawOrigin: string): string | string[] {
+  const trimmed = rawOrigin.trim();
+  if (!trimmed || trimmed === '*') return '*';
+  const list = trimmed
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+  return list.length <= 1 ? (list[0] ?? '*') : list;
+}
+
 export const env = {
   port: parseInt(process.env.PORT || '4000', 10),
   nodeEnv: process.env.NODE_ENV || 'development',
-  corsOrigin: process.env.CORS_ORIGIN || '*',
+  corsOrigin: resolveCorsOrigin(process.env.CORS_ORIGIN || '*'),
   publicWebUrl: (process.env.PUBLIC_WEB_URL || '').trim(),
   databaseUrl:
     process.env.DATABASE_URL || 'postgresql://postgres@localhost:5432/mahsr_connect',
@@ -83,5 +93,11 @@ export function assertSecureProductionConfig(
 
   if (issues.length > 0) {
     throw new Error(`[Security] Production startup blocked: ${issues.join('; ')}`);
+  }
+
+  if (config.corsOrigin === '*') {
+    console.warn(
+      '[Security] Warning: CORS_ORIGIN is set to "*" in production. Configure explicit allowed origins before public launch.'
+    );
   }
 }

@@ -5,6 +5,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useState,
 } from 'react';
 import { opsApi } from '../services/apiClient';
@@ -178,6 +179,40 @@ export const OperationsProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       setIsStale(false);
       setRecentLiveEvents((prev) => [env, ...prev].slice(0, 30));
 
+      const shouldReplaceSim = (
+        prevSim: {
+          trainRunId?: number;
+          phase?: string;
+          eventSeq?: number;
+          elapsedSimMinutes?: number;
+          updatedAt?: string;
+        } | undefined,
+        incSim: {
+          trainRunId?: number;
+          phase?: string;
+          eventSeq?: number;
+          elapsedSimMinutes?: number;
+          updatedAt?: string;
+        }
+      ) => {
+        if (!prevSim) return true;
+        if (prevSim.trainRunId && incSim.trainRunId && Number(prevSim.trainRunId) !== Number(incSim.trainRunId)) {
+          return false;
+        }
+        const isReset = incSim.phase === 'SCHEDULED' && (incSim.elapsedSimMinutes ?? 0) === 0;
+        const isCancelled = incSim.phase === 'CANCELLED';
+        if (!isReset && !isCancelled) {
+          if (typeof incSim.eventSeq === 'number' && typeof prevSim.eventSeq === 'number') {
+            if (incSim.eventSeq < prevSim.eventSeq) return false;
+          }
+          if (prevSim.phase === 'ARRIVED' && incSim.phase !== 'ARRIVED') return false;
+          const prevMs = prevSim.updatedAt ? Date.parse(prevSim.updatedAt) : NaN;
+          const incMs = incSim.updatedAt ? Date.parse(incSim.updatedAt) : NaN;
+          if (Number.isFinite(prevMs) && Number.isFinite(incMs) && incMs < prevMs) return false;
+        }
+        return true;
+      };
+
       // Reconcile centralized clock updates monotonically by version (reject stale events)
       const incomingClock = env.payload?.clock as SimulationClockDto | undefined;
       if (env.eventType === 'SIMULATION_CLOCK_UPDATED' && incomingClock) {
@@ -192,14 +227,49 @@ export const OperationsProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         );
       }
 
+      // Reconcile incoming run snapshot directly into query caches for smooth frame updates
+      const incomingSim = env.payload?.simulation as
+        | {
+            scheduleId?: number;
+            trainRunId?: number;
+            phase?: string;
+            eventSeq?: number;
+            elapsedSimMinutes?: number;
+            updatedAt?: string;
+          }
+        | undefined;
+      if (incomingSim && typeof incomingSim.scheduleId === 'number') {
+        queryClient.setQueryData<{ trains?: Array<Record<string, unknown>>; clock?: SimulationClockDto } | undefined>(
+          ['ops', 'trains'],
+          (prev) => {
+            if (!prev?.trains) return prev;
+            let changed = false;
+            const nextTrains = prev.trains.map((item) => {
+              if (Number(item.scheduleId) !== Number(incomingSim.scheduleId)) return item;
+              const prevSim = item.simulation as typeof incomingSim | undefined;
+              if (!shouldReplaceSim(prevSim, incomingSim)) return item;
+              changed = true;
+              return {
+                ...item,
+                trainRunId: incomingSim.trainRunId ?? item.trainRunId,
+                simulation: incomingSim,
+              };
+            });
+            return changed ? { ...prev, trains: nextTrains } : prev;
+          }
+        );
+      }
+
       // Invalidate relevant authoritative queries so UI stays synced without inventing local state
       void queryClient.invalidateQueries({ queryKey: ['ops', 'overview'] });
-      void queryClient.invalidateQueries({ queryKey: ['ops', 'trains'] });
+      if (env.eventType !== 'TRAIN_POSITION_UPDATED') {
+        void queryClient.invalidateQueries({ queryKey: ['ops', 'trains'] });
+      }
       if (env.eventType !== 'SIMULATION_CLOCK_UPDATED' && env.eventType !== 'TRAIN_POSITION_UPDATED') {
         void queryClient.invalidateQueries({ queryKey: ['ops', 'events'] });
       }
 
-      if (env.scheduleId) {
+      if (env.scheduleId && env.eventType !== 'TRAIN_POSITION_UPDATED') {
         void queryClient.invalidateQueries({ queryKey: ['ops', 'train', env.scheduleId] });
       }
       if (env.eventType === 'PLATFORM_CHANGED') {
@@ -246,31 +316,51 @@ export const OperationsProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     void stationsQuery.refetch();
   }, [stationsQuery]);
 
-  return (
-    <OperationsContext.Provider
-      value={{
-        isHydrating,
-        token,
-        user,
-        accessDenied,
-        stations,
-        stationsLoading: stationsQuery.isLoading || stationsQuery.isFetching,
-        stationsError: stationsQuery.error ? (stationsQuery.error as Error).message : null,
-        refetchStations,
-        isWsConnected,
-        lastUpdateAt,
-        isStale,
-        toasts,
-        recentLiveEvents,
-        pushToast,
-        dismissToast,
-        signIn,
-        signOut,
-      }}
-    >
-      {children}
-    </OperationsContext.Provider>
+  const stationsLoading = stationsQuery.isLoading || stationsQuery.isFetching;
+  const stationsError = stationsQuery.error ? (stationsQuery.error as Error).message : null;
+
+  const value = useMemo<OperationsContextValue>(
+    () => ({
+      isHydrating,
+      token,
+      user,
+      accessDenied,
+      stations,
+      stationsLoading,
+      stationsError,
+      refetchStations,
+      isWsConnected,
+      lastUpdateAt,
+      isStale,
+      toasts,
+      recentLiveEvents,
+      pushToast,
+      dismissToast,
+      signIn,
+      signOut,
+    }),
+    [
+      isHydrating,
+      token,
+      user,
+      accessDenied,
+      stations,
+      stationsLoading,
+      stationsError,
+      refetchStations,
+      isWsConnected,
+      lastUpdateAt,
+      isStale,
+      toasts,
+      recentLiveEvents,
+      pushToast,
+      dismissToast,
+      signIn,
+      signOut,
+    ]
   );
+
+  return <OperationsContext.Provider value={value}>{children}</OperationsContext.Provider>;
 };
 
 export function useOperations(): OperationsContextValue {

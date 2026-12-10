@@ -1,4 +1,12 @@
-import { computeAllClassFaresInr, computeSegmentKm, CORRIDOR_CONSTANTS } from '@pravaha/contracts';
+import {
+  buildRailwayRoute,
+  computeAllClassFaresInr,
+  computeSegmentKm,
+  CORRIDOR_CONSTANTS,
+  toRailwayRouteGeoJson,
+  toStationPointsGeoJson,
+  type CorridorStationGeometry,
+} from '@pravaha/contracts';
 import { getRailwayDataProvider } from '../../providers/railway';
 import { catalogRepository } from './catalog.repository';
 
@@ -9,7 +17,11 @@ function createHttpError(message: string, statusCode: number): Error & { statusC
 }
 
 export class CatalogService {
-  async listStations() {
+  private stationsCache: { expiresAt: number; data: Awaited<ReturnType<CatalogService['fetchStationsUncached']>> } | null = null;
+  private geoJsonCache: { expiresAt: number; data: Awaited<ReturnType<CatalogService['fetchCorridorGeoJsonUncached']>> } | null = null;
+  private readonly cacheTtlMs = 60_000;
+
+  private async fetchStationsUncached() {
     const rows = await catalogRepository.findAllStations();
     const stations = rows.map((r) => ({
       id: r.id,
@@ -38,6 +50,56 @@ export class CatalogService {
       stationCount: stations.length,
       stations,
     };
+  }
+
+  async listStations() {
+    const now = Date.now();
+    if (this.stationsCache && now < this.stationsCache.expiresAt) {
+      return this.stationsCache.data;
+    }
+    const data = await this.fetchStationsUncached();
+    if (data.stationCount > 0) {
+      this.stationsCache = { expiresAt: now + this.cacheTtlMs, data };
+    }
+    return data;
+  }
+
+  private async fetchCorridorGeoJsonUncached() {
+    const rows = await catalogRepository.findAllStations();
+    const stations: CorridorStationGeometry[] = rows.map((r) => ({
+      code: r.code,
+      name: r.name,
+      shortName: r.short_name,
+      city: r.city,
+      state: r.state,
+      sequenceOrder: r.sequence_order,
+      kmFromMumbai: Number(r.km_from_mumbai),
+      latitude: Number(r.latitude),
+      longitude: Number(r.longitude),
+      isUnderground: Boolean(r.is_underground),
+    }));
+    const ordered = stations.sort((a, b) => a.sequenceOrder - b.sequenceOrder);
+    const route = buildRailwayRoute(ordered.length > 0 ? ordered : undefined);
+    return {
+      corridor: CORRIDOR_CONSTANTS.corridorName,
+      geometryMode: route.geometryMode,
+      geometryNotice: CORRIDOR_CONSTANTS.corridorGeometryNotice,
+      route,
+      routeGeoJson: toRailwayRouteGeoJson(ordered.length > 0 ? ordered : undefined),
+      stationsGeoJson: toStationPointsGeoJson(ordered.length > 0 ? ordered : undefined),
+    };
+  }
+
+  async getCorridorGeoJson() {
+    const now = Date.now();
+    if (this.geoJsonCache && now < this.geoJsonCache.expiresAt) {
+      return this.geoJsonCache.data;
+    }
+    const data = await this.fetchCorridorGeoJsonUncached();
+    if (data.route.stations.length > 0) {
+      this.geoJsonCache = { expiresAt: now + this.cacheTtlMs, data };
+    }
+    return data;
   }
 
   async getStationByCode(rawCode: string) {
@@ -107,90 +169,91 @@ export class CatalogService {
       params.serviceType || 'ALL'
     );
 
-    const results = [];
-    for (const row of schedules) {
-      const durationMin = Number(row.to_arr_offset) - Number(row.from_dep_offset);
-      const segmentKm = computeSegmentKm(Number(row.from_km), Number(row.to_km));
-      const computedFares = computeAllClassFaresInr(
-        {
-          STANDARD: row.base_fare_standard,
-          EXECUTIVE: row.base_fare_executive,
-          BUSINESS: row.base_fare_business,
-        },
-        Number(row.from_km),
-        Number(row.to_km)
-      );
+    const results = await Promise.all(
+      schedules.map(async (row) => {
+        const durationMin = Number(row.to_arr_offset) - Number(row.from_dep_offset);
+        const segmentKm = computeSegmentKm(Number(row.from_km), Number(row.to_km));
+        const computedFares = computeAllClassFaresInr(
+          {
+            STANDARD: row.base_fare_standard,
+            EXECUTIVE: row.base_fare_executive,
+            BUSINESS: row.base_fare_business,
+          },
+          Number(row.from_km),
+          Number(row.to_km)
+        );
 
-      const [stopsRows, availRows] = await Promise.all([
-        catalogRepository.findSegmentStops(row.schedule_id, row.from_seq, row.to_seq),
-        catalogRepository.findClassAvailability(
-          row.schedule_id,
-          travelDate,
-          row.train_id,
-          row.from_seq,
-          row.to_seq
-        ),
-      ]);
+        const [stopsRows, availRows] = await Promise.all([
+          catalogRepository.findSegmentStops(row.schedule_id, row.from_seq, row.to_seq),
+          catalogRepository.findClassAvailability(
+            row.schedule_id,
+            travelDate,
+            row.train_id,
+            row.from_seq,
+            row.to_seq
+          ),
+        ]);
 
-      const classes: Record<string, { fareInr: number; availableSeats: number; totalSeats: number }> = {
-        STANDARD: { fareInr: computedFares.STANDARD, availableSeats: 0, totalSeats: 0 },
-        EXECUTIVE: { fareInr: computedFares.EXECUTIVE, availableSeats: 0, totalSeats: 0 },
-        BUSINESS: { fareInr: computedFares.BUSINESS, availableSeats: 0, totalSeats: 0 },
-      };
+        const classes: Record<string, { fareInr: number; availableSeats: number; totalSeats: number }> = {
+          STANDARD: { fareInr: computedFares.STANDARD, availableSeats: 0, totalSeats: 0 },
+          EXECUTIVE: { fareInr: computedFares.EXECUTIVE, availableSeats: 0, totalSeats: 0 },
+          BUSINESS: { fareInr: computedFares.BUSINESS, availableSeats: 0, totalSeats: 0 },
+        };
 
-      let totalAvailable = 0;
-      for (const a of availRows) {
-        const total = parseInt(a.total_seats, 10);
-        const booked = parseInt(a.booked_seats, 10);
-        const avail = Math.max(0, total - booked);
-        totalAvailable += avail;
-        if (classes[a.coach_class]) {
-          classes[a.coach_class].availableSeats = avail;
-          classes[a.coach_class].totalSeats = total;
+        let totalAvailable = 0;
+        for (const a of availRows) {
+          const total = parseInt(a.total_seats, 10);
+          const booked = parseInt(a.booked_seats, 10);
+          const avail = Math.max(0, total - booked);
+          totalAvailable += avail;
+          if (classes[a.coach_class]) {
+            classes[a.coach_class].availableSeats = avail;
+            classes[a.coach_class].totalSeats = total;
+          }
         }
-      }
 
-      results.push({
-        scheduleId: row.schedule_id,
-        trainId: row.train_id,
-        trainNumber: row.train_number,
-        trainName: row.train_name,
-        serviceType: row.service_type,
-        direction: row.direction,
-        maxSpeedKmh: row.max_speed_kmh,
-        travelDate,
-        origin: {
-          code: fromSt.code,
-          name: fromSt.name,
-          departureTime: row.origin_departure,
-          platform: row.origin_platform,
-          gate: row.origin_gate,
-        },
-        destination: {
-          code: toSt.code,
-          name: toSt.name,
-          arrivalTime: row.dest_arrival,
-        },
-        durationMinutes: durationMin,
-        distanceKm: Number(segmentKm.toFixed(1)),
-        intermediateStopsCount: Math.max(0, stopsRows.length - 2),
-        stops: stopsRows.map((st) => ({
-          stopSequence: st.stop_sequence,
-          code: st.code,
-          name: st.name,
-          shortName: st.short_name,
-          arrivalTime: st.scheduled_arrival,
-          departureTime: st.scheduled_departure,
-          haltMinutes: st.halt_minutes,
-          platform: st.default_platform,
-        })),
-        classes,
-        totalAvailableSeats: totalAvailable,
-        meetsPassengerCount: totalAvailable >= params.passengers,
-        isIllustrative: row.is_illustrative,
-        disclaimer: 'Illustrative schedule & sample fare for PRAVAHA corridor demonstration.',
-      });
-    }
+        return {
+          scheduleId: row.schedule_id,
+          trainId: row.train_id,
+          trainNumber: row.train_number,
+          trainName: row.train_name,
+          serviceType: row.service_type,
+          direction: row.direction,
+          maxSpeedKmh: row.max_speed_kmh,
+          travelDate,
+          origin: {
+            code: fromSt.code,
+            name: fromSt.name,
+            departureTime: row.origin_departure,
+            platform: row.origin_platform,
+            gate: row.origin_gate,
+          },
+          destination: {
+            code: toSt.code,
+            name: toSt.name,
+            arrivalTime: row.dest_arrival,
+          },
+          durationMinutes: durationMin,
+          distanceKm: Number(segmentKm.toFixed(1)),
+          intermediateStopsCount: Math.max(0, stopsRows.length - 2),
+          stops: stopsRows.map((st) => ({
+            stopSequence: st.stop_sequence,
+            code: st.code,
+            name: st.name,
+            shortName: st.short_name,
+            arrivalTime: st.scheduled_arrival,
+            departureTime: st.scheduled_departure,
+            haltMinutes: st.halt_minutes,
+            platform: st.default_platform,
+          })),
+          classes,
+          totalAvailableSeats: totalAvailable,
+          meetsPassengerCount: totalAvailable >= params.passengers,
+          isIllustrative: row.is_illustrative,
+          disclaimer: 'Illustrative schedule & sample fare for PRAVAHA corridor demonstration.',
+        };
+      })
+    );
 
     return {
       query: { from: fromCode, to: toCode, date: travelDate, passengers: params.passengers, direction },

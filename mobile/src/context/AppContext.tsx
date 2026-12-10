@@ -962,6 +962,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         env.eventType === 'DESTINATION_APPROACHING' ||
         env.eventType === 'JOURNEY_COMPLETED'
       ) {
+        if (env.eventType === 'PASSENGER_BOARDED') {
+          const payloadUserId =
+            typeof env.payload?.userId === 'string' ? env.payload.userId : undefined;
+          const boardedBookingId =
+            typeof env.payload?.bookingId === 'string' ? env.payload.bookingId : undefined;
+          const matchesUser =
+            !payloadUserId ||
+            !activeUserIdRef.current ||
+            payloadUserId === activeUserIdRef.current;
+          if (matchesUser && boardedBookingId) {
+            const matchedBooking = bookingsRef.current.find((b) => b.id === boardedBookingId);
+            if (matchedBooking && matchedBooking.journeyState !== 'ONBOARD') {
+              setSelectedBookingId(boardedBookingId);
+              setJustBoardedBookingId(boardedBookingId);
+            }
+          }
+        }
         void refreshBookings();
         void refreshNotifications();
         const targetId =

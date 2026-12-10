@@ -239,7 +239,9 @@ export class GateControlService {
           bookingRef: b.booking_ref,
           userId: b.user_id,
           scheduleId: b.schedule_id,
-          ...(b.train_run_id ? { trainRunId: b.train_run_id } : {}),
+          ...(b.train_run_id
+            ? { trainRunId: parseInt(String(b.train_run_id), 10) }
+            : {}),
           platform: b.assigned_platform,
           gate: usedGate,
           journeyState: 'ONBOARD',

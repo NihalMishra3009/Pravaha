@@ -49,7 +49,8 @@ function resolvePublicWebOrigin(req: Request): {
 } {
   const configuredPublic = env.publicWebUrl;
   const originHeader = req.get('origin');
-  const corsCandidate = /^https?:\/\/[^*]+$/.test(env.corsOrigin) ? env.corsOrigin : '';
+  const firstCors = Array.isArray(env.corsOrigin) ? (env.corsOrigin[0] ?? '') : env.corsOrigin;
+  const corsCandidate = /^https?:\/\/[^*]+$/.test(firstCors) ? firstCors : '';
 
   const chosen =
     (/^https?:\/\//.test(configuredPublic) && configuredPublic) ||

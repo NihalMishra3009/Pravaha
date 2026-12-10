@@ -157,6 +157,7 @@ describe('Phase 0 — Security Hardening & API Contract Alignment', () => {
   });
 
   after(async () => {
+    server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await pool.end();
   });
@@ -332,39 +333,42 @@ describe('Phase 0 — Security Hardening & API Contract Alignment', () => {
     //    verify no bookingId / bookingRef / PASSENGER_BOARDED PII leaks on schedule rooms
     const scheduleWatcher = await connectSocketIoRaw(port, { token: otherPassengerToken });
     const opsWatcher = await connectSocketIoRaw(port, { token: opsToken });
-    scheduleWatcher.ws.send(`42${JSON.stringify(['subscribe:schedule', scheduleId])}`);
-    await new Promise((r) => setTimeout(r, 80));
+    try {
+      scheduleWatcher.ws.send(`42${JSON.stringify(['subscribe:schedule', scheduleId])}`);
+      await new Promise((r) => setTimeout(r, 80));
 
-    // Operator gate scan still sets validated_at & boards passenger
-    await request(app)
-      .post(`/api/operations/simulator/${scheduleId}/reset`)
-      .set('Authorization', `Bearer ${opsToken}`);
+      // Operator gate scan still sets validated_at & boards passenger
+      await request(app)
+        .post(`/api/operations/simulator/${scheduleId}/reset`)
+        .set('Authorization', `Bearer ${opsToken}`);
 
-    const gateRes = await request(app)
-      .post('/api/operations/gate/scan')
-      .set('Authorization', `Bearer ${opsToken}`)
-      .send({
-        qrPayload,
-        expectedScheduleId: scheduleId,
-        autoOpenBoarding: true,
-      });
-    assert.equal(gateRes.status, 200);
-    assert.equal(gateRes.body.valid, true);
-    assert.equal(gateRes.body.ticket.journeyState, 'ONBOARD');
+      const gateRes = await request(app)
+        .post('/api/operations/gate/scan')
+        .set('Authorization', `Bearer ${opsToken}`)
+        .send({
+          qrPayload,
+          expectedScheduleId: scheduleId,
+          autoOpenBoarding: true,
+        });
+      assert.equal(gateRes.status, 200);
+      assert.equal(gateRes.body.valid, true);
+      assert.equal(gateRes.body.ticket.journeyState, 'ONBOARD');
 
-    await new Promise((r) => setTimeout(r, 120));
-    const watcherText = scheduleWatcher.messages.join('\n');
-    const opsWatcherText = opsWatcher.messages.join('\n');
-    assert.equal(watcherText.includes(bookingId), false, 'schedule room must NOT leak passenger bookingId');
-    assert.equal(
-      watcherText.includes(gateRes.body.ticket.bookingRef),
-      false,
-      'schedule room must NOT leak passenger bookingRef'
-    );
-    assert.equal(watcherText.includes('PASSENGER_BOARDED'), false, 'schedule room must NOT emit PASSENGER_BOARDED');
-    assert.equal(opsWatcherText.includes('PASSENGER_BOARDED'), true, 'operations room must receive PASSENGER_BOARDED');
-    scheduleWatcher.ws.close();
-    opsWatcher.ws.close();
+      await new Promise((r) => setTimeout(r, 120));
+      const watcherText = scheduleWatcher.messages.join('\n');
+      const opsWatcherText = opsWatcher.messages.join('\n');
+      assert.equal(watcherText.includes(bookingId), false, 'schedule room must NOT leak passenger bookingId');
+      assert.equal(
+        watcherText.includes(gateRes.body.ticket.bookingRef),
+        false,
+        'schedule room must NOT leak passenger bookingRef'
+      );
+      assert.equal(watcherText.includes('PASSENGER_BOARDED'), false, 'schedule room must NOT emit PASSENGER_BOARDED');
+      assert.equal(opsWatcherText.includes('PASSENGER_BOARDED'), true, 'operations room must receive PASSENGER_BOARDED');
+    } finally {
+      scheduleWatcher.ws.close();
+      opsWatcher.ws.close();
+    }
 
     const afterScanDb = await query<{ validated_at: Date | null }>(
       'SELECT validated_at FROM tickets WHERE booking_id = $1',

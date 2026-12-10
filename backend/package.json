@@ -10,13 +10,15 @@
     "start": "node dist/server.js",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed": "tsx src/db/seed.ts",
-    "test": "tsx --test --test-concurrency=1 src/__tests__/*.test.ts",
+    "test": "node -e \"const fs=require('fs'),{execFileSync}=require('child_process');for(const f of fs.readdirSync('src/__tests__').filter(x=>x.endsWith('.test.ts')).sort()){console.log('>>> '+f);execFileSync(process.execPath,['node_modules/tsx/dist/cli.mjs','--test','--test-force-exit','src/__tests__/'+f],{stdio:'inherit'});}\"",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@clerk/backend": "^3.37.0",
     "@pravaha/contracts": "file:../packages/contracts",
+    "@types/compression": "^1.8.1",
     "bcryptjs": "^3.0.2",
+    "compression": "^1.8.2",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",

@@ -144,6 +144,12 @@ export interface SimulationStateSnapshot {
   trainRunId?: number;
   runDate?: string;
   runMode?: 'LIVE' | 'SANDBOX';
+  originCode?: string;
+  destinationCode?: string;
+  direction?: 'NORTHBOUND' | 'SOUTHBOUND';
+  totalDistanceKm?: number;
+  telemetrySource?: 'VIRTUAL_ENGINE' | 'EXTERNAL_FEED';
+  isSimulated?: boolean;
   scheduleId: number;
   trainId: number;
   trainNumber: string;
@@ -156,12 +162,24 @@ export interface SimulationStateSnapshot {
   currentSpeedKmh: number;
   currentStationCode: string | null;
   nextStationCode: string | null;
+  currentLatitude?: number;
+  currentLongitude?: number;
+  headingDeg?: number;
   etaNextStationMin: number;
   etaDestinationMin: number;
   delayMinutes: number;
   activePlatform: number;
   boardingStatus: BoardingStatus;
   phase: 'SCHEDULED' | 'BOARDING' | 'EN_ROUTE' | 'DWELLING' | 'APPROACHING' | 'ARRIVED' | 'CANCELLED';
+  clockIsRunning?: boolean;
+  clockVersion?: number;
+  eventSeq?: number;
+  stops?: Array<{
+    stopSequence: number;
+    stationCode: string;
+    stationName: string;
+    distanceKm: number;
+  }>;
   updatedAt: string;
 }
 

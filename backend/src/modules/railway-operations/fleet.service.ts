@@ -10,7 +10,8 @@ export class FleetService {
       rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
         ? rawDate
         : await getEnvironmentActiveDate(runMode);
-    await getRailwayDataProvider().listRunsForDate(runDate, runMode);
+    const runSnapshots = await getRailwayDataProvider().listRunsForDate(runDate, runMode);
+    const simByScheduleId = new Map(runSnapshots.map((s) => [s.scheduleId, s]));
 
     const [{ trainsRes, bookingsStatsRes, platformsSummaryRes, eventsRes }, clock] =
       await Promise.all([
@@ -18,52 +19,62 @@ export class FleetService {
         trainSimulator.getClock(runMode),
       ]);
 
-    const trains = trainsRes.rows.map((r) => ({
-      trainRunId: r.train_run_id ? parseInt(String(r.train_run_id), 10) : undefined,
-      runDate,
-      runMode,
-      scheduleId: r.schedule_id,
-      trainId: r.train_id,
-      trainNumber: r.train_number,
-      trainName: r.train_name,
-      serviceType: r.service_type,
-      direction: r.direction,
-      departureTime: r.departure_time_ist,
-      arrivalTime: r.arrival_time_ist,
-      durationMinutes: r.duration_minutes,
-      originCode: r.origin_code,
-      originName: r.origin_name,
-      destinationCode: r.dest_code,
-      destinationName: r.dest_name,
-      assignedPlatform: r.active_platform ?? r.origin_platform ?? 1,
-      boardingGate: r.origin_gate,
-      simulation: {
-        trainRunId: r.train_run_id ? parseInt(String(r.train_run_id), 10) : undefined,
+    const trains = trainsRes.rows.map((r) => {
+      const authoritativeSim = simByScheduleId.get(r.schedule_id);
+      return {
+        trainRunId:
+          authoritativeSim?.trainRunId ??
+          (r.train_run_id ? parseInt(String(r.train_run_id), 10) : undefined),
         runDate,
         runMode,
-        telemetrySource: (r.telemetry_source as 'VIRTUAL_ENGINE' | 'EXTERNAL_FEED') ?? 'VIRTUAL_ENGINE',
-        isSimulated: true,
         scheduleId: r.schedule_id,
         trainId: r.train_id,
         trainNumber: r.train_number,
         trainName: r.train_name,
-        isRunning: Boolean(r.is_running),
-        speedMultiplier: r.speed_multiplier ?? clock.speedMultiplier ?? 120,
-        elapsedSimMinutes: Number(r.elapsed_sim_minutes ?? 0),
-        progressRatio: Number(r.progress_ratio ?? 0),
-        currentKm: Number(r.current_km ?? 0),
-        currentSpeedKmh: r.current_speed_kmh ?? 0,
-        currentStationCode: r.current_station_code,
-        nextStationCode: r.next_station_code,
-        etaNextStationMin: Number(r.eta_next_station_min ?? 0),
-        etaDestinationMin: Number(r.eta_destination_min ?? r.duration_minutes),
-        delayMinutes: r.delay_minutes ?? 0,
-        activePlatform: r.active_platform ?? 1,
-        boardingStatus: r.boarding_status ?? 'NOT_STARTED',
-        phase: r.phase ?? 'SCHEDULED',
-        updatedAt: r.sim_updated_at?.toISOString() ?? new Date().toISOString(),
-      },
-    }));
+        serviceType: r.service_type,
+        direction: r.direction,
+        departureTime: r.departure_time_ist,
+        arrivalTime: r.arrival_time_ist,
+        durationMinutes: r.duration_minutes,
+        originCode: r.origin_code,
+        originName: r.origin_name,
+        destinationCode: r.dest_code,
+        destinationName: r.dest_name,
+        assignedPlatform: r.active_platform ?? r.origin_platform ?? 1,
+        boardingGate: r.origin_gate,
+        simulation: authoritativeSim ?? {
+          trainRunId: r.train_run_id ? parseInt(String(r.train_run_id), 10) : undefined,
+          runDate,
+          runMode,
+          originCode: r.origin_code,
+          destinationCode: r.dest_code,
+          direction: r.direction,
+          telemetrySource: (r.telemetry_source as 'VIRTUAL_ENGINE' | 'EXTERNAL_FEED') ?? 'VIRTUAL_ENGINE',
+          isSimulated: true,
+          scheduleId: r.schedule_id,
+          trainId: r.train_id,
+          trainNumber: r.train_number,
+          trainName: r.train_name,
+          isRunning: Boolean(r.is_running),
+          speedMultiplier: r.speed_multiplier ?? clock.speedMultiplier ?? 120,
+          elapsedSimMinutes: Number(r.elapsed_sim_minutes ?? 0),
+          progressRatio: Number(r.progress_ratio ?? 0),
+          currentKm: Number(r.current_km ?? 0),
+          currentSpeedKmh: r.is_running ? (r.current_speed_kmh ?? 0) : 0,
+          currentStationCode: r.current_station_code,
+          nextStationCode: r.next_station_code,
+          etaNextStationMin: Number(r.eta_next_station_min ?? 0),
+          etaDestinationMin: Number(r.eta_destination_min ?? r.duration_minutes),
+          delayMinutes: r.delay_minutes ?? 0,
+          activePlatform: r.active_platform ?? 1,
+          boardingStatus: r.boarding_status ?? 'NOT_STARTED',
+          phase: r.phase ?? 'SCHEDULED',
+          clockIsRunning: clock.isRunning,
+          clockVersion: clock.version,
+          updatedAt: r.sim_updated_at?.toISOString() ?? new Date().toISOString(),
+        },
+      };
+    });
 
     const totalScheduledTrains = trains.length;
     const activeTrains = trains.filter(
@@ -135,62 +146,73 @@ export class FleetService {
       rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
         ? rawDate
         : await getEnvironmentActiveDate(runMode);
-    await getRailwayDataProvider().listRunsForDate(runDate, runMode);
+    const runSnapshots = await getRailwayDataProvider().listRunsForDate(runDate, runMode);
+    const simByScheduleId = new Map(runSnapshots.map((s) => [s.scheduleId, s]));
 
     const [rows, clock] = await Promise.all([
       operationsRepository.fetchTrainsSummaryRows(runDate, runMode),
       trainSimulator.getClock(runMode),
     ]);
-    return rows.map((r) => ({
-      trainRunId: r.train_run_id ? parseInt(String(r.train_run_id), 10) : undefined,
-      runDate,
-      runMode,
-      scheduleId: r.schedule_id,
-      trainId: r.train_id,
-      trainNumber: r.train_number,
-      trainName: r.train_name,
-      serviceType: r.service_type,
-      direction: r.direction,
-      totalCoaches: r.total_coaches,
-      maxSpeedKmh: r.max_speed_kmh,
-      departureTime: r.departure_time_ist,
-      arrivalTime: r.arrival_time_ist,
-      durationMinutes: r.duration_minutes,
-      originCode: r.origin_code,
-      originName: r.origin_name,
-      destinationCode: r.dest_code,
-      destinationName: r.dest_name,
-      assignedPlatform: r.active_platform ?? r.origin_platform ?? 1,
-      boardingGate: r.origin_gate,
-      stopsCount: parseInt(r.stops_count, 10),
-      bookingCount: parseInt(r.booking_count, 10),
-      simulation: {
-        trainRunId: r.train_run_id ? parseInt(String(r.train_run_id), 10) : undefined,
+    return rows.map((r) => {
+      const authoritativeSim = simByScheduleId.get(r.schedule_id);
+      return {
+        trainRunId:
+          authoritativeSim?.trainRunId ??
+          (r.train_run_id ? parseInt(String(r.train_run_id), 10) : undefined),
         runDate,
         runMode,
-        telemetrySource: (r.telemetry_source as 'VIRTUAL_ENGINE' | 'EXTERNAL_FEED') ?? 'VIRTUAL_ENGINE',
-        isSimulated: true,
         scheduleId: r.schedule_id,
         trainId: r.train_id,
         trainNumber: r.train_number,
         trainName: r.train_name,
-        isRunning: Boolean(r.is_running),
-        speedMultiplier: r.speed_multiplier ?? clock.speedMultiplier ?? 120,
-        elapsedSimMinutes: Number(r.elapsed_sim_minutes ?? 0),
-        progressRatio: Number(r.progress_ratio ?? 0),
-        currentKm: Number(r.current_km ?? 0),
-        currentSpeedKmh: r.current_speed_kmh ?? 0,
-        currentStationCode: r.current_station_code,
-        nextStationCode: r.next_station_code,
-        etaNextStationMin: Number(r.eta_next_station_min ?? 0),
-        etaDestinationMin: Number(r.eta_destination_min ?? r.duration_minutes),
-        delayMinutes: r.delay_minutes ?? 0,
-        activePlatform: r.active_platform ?? 1,
-        boardingStatus: r.boarding_status ?? 'NOT_STARTED',
-        phase: r.phase ?? 'SCHEDULED',
-        updatedAt: r.sim_updated_at?.toISOString() ?? new Date().toISOString(),
-      },
-    }));
+        serviceType: r.service_type,
+        direction: r.direction,
+        totalCoaches: r.total_coaches,
+        maxSpeedKmh: r.max_speed_kmh,
+        departureTime: r.departure_time_ist,
+        arrivalTime: r.arrival_time_ist,
+        durationMinutes: r.duration_minutes,
+        originCode: r.origin_code,
+        originName: r.origin_name,
+        destinationCode: r.dest_code,
+        destinationName: r.dest_name,
+        assignedPlatform: r.active_platform ?? r.origin_platform ?? 1,
+        boardingGate: r.origin_gate,
+        stopsCount: parseInt(r.stops_count, 10),
+        bookingCount: parseInt(r.booking_count, 10),
+        simulation: authoritativeSim ?? {
+          trainRunId: r.train_run_id ? parseInt(String(r.train_run_id), 10) : undefined,
+          runDate,
+          runMode,
+          originCode: r.origin_code,
+          destinationCode: r.dest_code,
+          direction: r.direction,
+          telemetrySource: (r.telemetry_source as 'VIRTUAL_ENGINE' | 'EXTERNAL_FEED') ?? 'VIRTUAL_ENGINE',
+          isSimulated: true,
+          scheduleId: r.schedule_id,
+          trainId: r.train_id,
+          trainNumber: r.train_number,
+          trainName: r.train_name,
+          isRunning: Boolean(r.is_running),
+          speedMultiplier: r.speed_multiplier ?? clock.speedMultiplier ?? 120,
+          elapsedSimMinutes: Number(r.elapsed_sim_minutes ?? 0),
+          progressRatio: Number(r.progress_ratio ?? 0),
+          currentKm: Number(r.current_km ?? 0),
+          currentSpeedKmh: r.is_running ? (r.current_speed_kmh ?? 0) : 0,
+          currentStationCode: r.current_station_code,
+          nextStationCode: r.next_station_code,
+          etaNextStationMin: Number(r.eta_next_station_min ?? 0),
+          etaDestinationMin: Number(r.eta_destination_min ?? r.duration_minutes),
+          delayMinutes: r.delay_minutes ?? 0,
+          activePlatform: r.active_platform ?? 1,
+          boardingStatus: r.boarding_status ?? 'NOT_STARTED',
+          phase: r.phase ?? 'SCHEDULED',
+          clockIsRunning: clock.isRunning,
+          clockVersion: clock.version,
+          updatedAt: r.sim_updated_at?.toISOString() ?? new Date().toISOString(),
+        },
+      };
+    });
   }
 
   async getTrainDetail(scheduleId: number, rawDate?: string, rawRunMode?: RunMode) {

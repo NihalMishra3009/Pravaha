@@ -16,6 +16,7 @@ import { AppButton } from '../components/AppButton';
 import { AppCard } from '../components/AppCard';
 import { AppIcon } from '../components/AppIcon';
 import { BrandGradientBar } from '../components/BrandGradientBar';
+import { LiveJourneyGeoMap } from '../components/LiveJourneyGeoMap';
 import { ScreenContainer } from '../components/ScreenContainer';
 import { EmptyStateCard, OfflineBannerCard } from '../components/StateFeedbackCard';
 import { StatusBadge } from '../components/StatusBadge';
@@ -47,6 +48,7 @@ export const LiveJourneyScreen: React.FC = () => {
   const reducedMotion = useReducedMotion();
   const {
     language,
+    stations,
     activeBooking,
     setSelectedBookingId,
     simulationBySchedule,
@@ -76,9 +78,15 @@ export const LiveJourneyScreen: React.FC = () => {
 
   const bookedRunId =
     activeBooking?.trainRunId != null ? Number(activeBooking.trainRunId) : undefined;
+  const scheduleSim = activeBooking ? simulationBySchedule[activeBooking.scheduleId] : undefined;
+  const scheduleSimMatchesRun =
+    scheduleSim &&
+    (!bookedRunId ||
+      scheduleSim.trainRunId == null ||
+      Number(scheduleSim.trainRunId) === bookedRunId);
   const sim = activeBooking
     ? (bookedRunId ? simulationByRun[bookedRunId] : undefined) ??
-      simulationBySchedule[activeBooking.scheduleId] ??
+      (scheduleSimMatchesRun ? scheduleSim : undefined) ??
       activeBooking.simulation
     : null;
   const orch = activeBooking ? orchestrationByBooking[activeBooking.id] : undefined;
@@ -459,27 +467,17 @@ export const LiveJourneyScreen: React.FC = () => {
           </View>
         </View>
 
-        {/* Animated Corridor Progress Track */}
-        <View style={styles.trackSection}>
-          <View style={styles.trackLabels}>
-            <Text style={styles.trackEndpoint}>{activeBooking.origin.code}</Text>
-            <Text style={styles.trackMid}>
-              {formatLocaleNumber(sim?.currentKm ?? 0, language, {
-                minimumFractionDigits: 1,
-                maximumFractionDigits: 1,
-              })}{' '}
-              {t('common.km')} • {formatLocaleNumber(progressPct, language)}%
-            </Text>
-            <Text style={styles.trackEndpoint}>{activeBooking.destination.code}</Text>
-          </View>
-          <View style={styles.trackRail}>
-            <Animated.View style={[styles.trackFill, progressFillStyle]}>
-              <View style={styles.trainBeacon}>
-                <AppIcon name="zap" size={11} color={COLORS.primary} />
-              </View>
-            </Animated.View>
-          </View>
-        </View>
+        {/* Live Geographical 3D Corridor Map (replaces flat corridor bar cleanly) */}
+        <LiveJourneyGeoMap
+          booking={activeBooking}
+          sim={sim}
+          stations={stations}
+          currentKmText={`${formatLocaleNumber(sim?.currentKm ?? 0, language, {
+            minimumFractionDigits: 1,
+            maximumFractionDigits: 1,
+          })} ${t('common.km')}`}
+          progressPctText={`${formatLocaleNumber(progressPct, language)}%`}
+        />
 
         {/* Next Station & Seat Info */}
         <View style={styles.metricsGrid}>
