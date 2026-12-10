@@ -79,32 +79,16 @@ function describeCameraError(err: unknown): string {
 function tryJsQrDecode(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
-  tryFullAndInvert: boolean
+  allowInvert: boolean
 ): string | null {
   const { width, height } = canvas;
   if (width < 10 || height < 10) return null;
 
-  const inversionAttempts = tryFullAndInvert ? 'attemptBoth' : 'dontInvert';
-
-  // 1. Center 68% ROI crop (fast path when phone QR is framed inside reticle)
-  const cropW = Math.floor(width * 0.68);
-  const cropH = Math.floor(height * 0.68);
-  const startX = Math.floor((width - cropW) / 2);
-  const startY = Math.floor((height - cropH) / 2);
-  const roiData = ctx.getImageData(startX, startY, cropW, cropH);
-  const roiDecoded = jsQR(roiData.data, roiData.width, roiData.height, {
-    inversionAttempts,
+  const img = ctx.getImageData(0, 0, width, height);
+  const decoded = jsQR(img.data, img.width, img.height, {
+    inversionAttempts: allowInvert ? 'attemptBoth' : 'dontInvert',
   });
-  if (roiDecoded?.data) return roiDecoded.data;
-
-  if (!tryFullAndInvert) return null;
-
-  // 2. Full frame fallback (only on periodic deep-scan ticks)
-  const fullData = ctx.getImageData(0, 0, width, height);
-  const fullDecoded = jsQR(fullData.data, fullData.width, fullData.height, {
-    inversionAttempts: 'attemptBoth',
-  });
-  return fullDecoded?.data ?? null;
+  return decoded?.data ?? null;
 }
 
 export const QrScannerPage: React.FC = () => {
@@ -292,7 +276,7 @@ export const QrScannerPage: React.FC = () => {
       const tick = scanTickCountRef.current;
       scanTickCountRef.current = (tick + 1) % 60;
 
-      // 1. Native Chromium BarcodeDetector directly on <video> (zero CPU canvas readback)
+      // 1. Native Chromium BarcodeDetector directly on <video> (GPU fast path, zero CPU readback)
       if (barcodeDetectorRef.current) {
         try {
           const hits = await barcodeDetectorRef.current.detect(video);
@@ -302,37 +286,47 @@ export const QrScannerPage: React.FC = () => {
             return raw;
           }
         } catch {
-          // Fall through to canvas decoders
-        }
-        // When BarcodeDetector is supported, only run heavier software decoders every 4th tick
-        if (tick % 4 !== 0) {
-          return null;
+          // Fall through immediately to native-pixel reticle crop decoders
         }
       }
 
-      // Downscale scan canvas to <= 640px wide (~4x fewer pixels than 1280x720)
-      const scale = Math.min(1, 640 / video.videoWidth);
-      const targetW = Math.max(160, Math.round(video.videoWidth * scale));
-      const targetH = Math.max(120, Math.round(video.videoHeight * scale));
-      if (canvas.width !== targetW || canvas.height !== targetH) {
-        canvas.width = targetW;
-        canvas.height = targetH;
-      }
-
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      if (!ctx) return null;
-      ctx.drawImage(video, 0, 0, targetW, targetH);
+      if (!ctx || vw < 10 || vh < 10) return null;
 
-      // 2. jsQR fast center ROI (plus periodic full-frame & inverted pass every 3rd tick)
-      const deepPass = tick % 3 === 0;
-      const jsQrText = tryJsQrDecode(canvas, ctx, deepPass);
+      // Every 4th tick runs a wider full-frame pass; all other ticks crop the sharp 1:1 center reticle (~560x560)
+      // so dense mobile QR modules stay crisp without downscaling blur while scanning ~3x fewer pixels.
+      const widePass = tick % 4 === 3;
+      if (widePass) {
+        const scale = Math.min(1, 800 / vw);
+        const targetW = Math.max(160, Math.round(vw * scale));
+        const targetH = Math.max(120, Math.round(vh * scale));
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
+        }
+        ctx.drawImage(video, 0, 0, targetW, targetH);
+      } else {
+        const cropSide = Math.max(240, Math.min(vw, vh, 560));
+        const sx = Math.floor((vw - cropSide) / 2);
+        const sy = Math.floor((vh - cropSide) / 2);
+        if (canvas.width !== cropSide || canvas.height !== cropSide) {
+          canvas.width = cropSide;
+          canvas.height = cropSide;
+        }
+        ctx.drawImage(video, sx, sy, cropSide, cropSide, 0, 0, cropSide, cropSide);
+      }
+
+      // 2. jsQR fast native-resolution scan on every tick (inverted retry on wide passes)
+      const jsQrText = tryJsQrDecode(canvas, ctx, widePass);
       if (jsQrText) {
         setDecoderEngine('jsQR');
         return jsQrText;
       }
 
-      // 3. @zxing/browser fallback on deep-scan ticks
-      if (deepPass && zxReaderRef.current) {
+      // 3. @zxing/browser fallback on wide/angled passes
+      if (widePass && zxReaderRef.current) {
         try {
           const res = zxReaderRef.current.decodeFromCanvas(canvas);
           const text = res.getText();
@@ -390,7 +384,7 @@ export const QrScannerPage: React.FC = () => {
       }
 
       if (streamRef.current) {
-        const nextDelayMs = isPendingRef.current || activeVisiblePayloadRef.current ? 280 : 140;
+        const nextDelayMs = isPendingRef.current || activeVisiblePayloadRef.current ? 240 : 90;
         timerRef.current = window.setTimeout(() => {
           void runTick();
         }, nextDelayMs);
@@ -399,7 +393,7 @@ export const QrScannerPage: React.FC = () => {
 
     timerRef.current = window.setTimeout(() => {
       void runTick();
-    }, 140);
+    }, 90);
   }, [decodeFrame, scanMutation]);
 
   const startCamera = useCallback(
