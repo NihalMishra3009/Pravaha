@@ -1,17 +1,113 @@
-import { Pool, PoolClient, QueryResult, QueryResultRow } from 'pg';
+import { Pool, PoolClient, PoolConfig, QueryResult, QueryResultRow } from 'pg';
 import { env } from '../config/env';
 
-export const pool = new Pool({
-  connectionString: env.databaseUrl,
-  max: 20,
-  idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 5000,
-  statement_timeout: 10000,
-});
+/** Determines PostgreSQL SSL settings safely without breaking Railway internal networking. */
+export function resolvePgSslConfig(
+  connectionString: string,
+  source: NodeJS.ProcessEnv = process.env
+): false | { rejectUnauthorized: boolean } {
+  const override = (source.DATABASE_SSL || '').trim().toLowerCase();
+  if (override === 'false' || override === '0' || override === 'disable') {
+    return false;
+  }
+  if (override === 'true' || override === '1' || override === 'require') {
+    return { rejectUnauthorized: false };
+  }
+  if ((source.PGSSLMODE || '').trim().toLowerCase() === 'require') {
+    return { rejectUnauthorized: false };
+  }
+
+  if (!connectionString) return false;
+  try {
+    const parsed = new URL(connectionString);
+    const sslMode = (parsed.searchParams.get('sslmode') || '').toLowerCase();
+    const sslFlag = (parsed.searchParams.get('ssl') || '').toLowerCase();
+    if (sslMode === 'disable' || sslFlag === 'false' || sslFlag === '0') {
+      return false;
+    }
+    if (
+      sslFlag === 'true' ||
+      sslFlag === '1' ||
+      sslMode === 'require' ||
+      sslMode === 'no-verify' ||
+      sslMode === 'verify-ca' ||
+      sslMode === 'verify-full'
+    ) {
+      return { rejectUnauthorized: false };
+    }
+
+    const host = parsed.hostname.toLowerCase();
+    // Railway public TCP proxy and external cloud Postgres instances require TLS
+    if (host.endsWith('.rlwy.net') || host.endsWith('.neon.tech') || host.endsWith('.supabase.co')) {
+      return { rejectUnauthorized: false };
+    }
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '[::1]' ||
+      host.endsWith('.railway.internal') ||
+      host.endsWith('.internal') ||
+      !host.includes('.')
+    ) {
+      return false;
+    }
+    return source.NODE_ENV === 'production' ? { rejectUnauthorized: false } : false;
+  } catch {
+    return false;
+  }
+}
+
+export function describeDatabaseTarget(
+  connectionString: string,
+  source: NodeJS.ProcessEnv = process.env
+): string {
+  if (!connectionString) return 'host=UNCONFIGURED';
+  try {
+    const parsed = new URL(connectionString);
+    const host = parsed.hostname || 'unknown';
+    const port = parsed.port || '5432';
+    const dbName = parsed.pathname.replace(/^\//, '') || 'postgres';
+    const ssl = resolvePgSslConfig(connectionString, source) ? 'enabled' : 'disabled';
+    return `host=${host} port=${port} db=${dbName} ssl=${ssl}`;
+  } catch {
+    return 'host=INVALID_URL';
+  }
+}
+
+export function createPgClientConfig(connectionString: string = env.databaseUrl): PoolConfig {
+  const ssl = resolvePgSslConfig(connectionString);
+  return {
+    connectionString: connectionString || undefined,
+    ...(ssl ? { ssl } : {}),
+    max: 20,
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 10000,
+    statement_timeout: 15000,
+  };
+}
+
+export const pool = new Pool(createPgClientConfig(env.databaseUrl));
 
 pool.on('error', (err) => {
   console.error('[PostgreSQL] Unexpected idle client error:', err.message);
 });
+
+export async function verifyDatabaseConnection(): Promise<void> {
+  if (!env.databaseUrl) {
+    throw new Error(
+      '[PostgreSQL] Cannot connect: DATABASE_URL is not configured. Ensure DATABASE_URL is set in service environment variables.'
+    );
+  }
+  const target = describeDatabaseTarget(env.databaseUrl);
+  try {
+    await pool.query('SELECT 1');
+    console.log(`[PostgreSQL] Connected (${target})`);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`[PostgreSQL] Connectivity check failed (${target}): ${message}`);
+  }
+}
 
 export async function query<T extends QueryResultRow = QueryResultRow>(
   text: string,

@@ -5,6 +5,53 @@ dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
 export const DEFAULT_JWT_SECRET = 'mahsr_dev_jwt_secret_change_in_production';
 export const DEFAULT_QR_SIGNING_SECRET = 'mahsr_dev_qr_hmac_secret_change_in_production';
+export const LOCAL_DEV_DATABASE_URL = 'postgresql://postgres@localhost:5432/mahsr_connect';
+
+export function isRailwayRuntime(source: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(
+    source.RAILWAY_ENVIRONMENT ||
+      source.RAILWAY_ENVIRONMENT_ID ||
+      source.RAILWAY_PROJECT_ID ||
+      source.RAILWAY_SERVICE_ID
+  );
+}
+
+export function resolveDatabaseUrl(source: NodeJS.ProcessEnv = process.env): string {
+  const direct = (
+    source.DATABASE_URL ||
+    source.DATABASE_PRIVATE_URL ||
+    source.DATABASE_PUBLIC_URL ||
+    ''
+  ).trim();
+  if (direct) return direct;
+
+  // Assemble from standard libpq variables if Railway/Postgres injected discrete PG* keys
+  const pgHost = (source.PGHOST || '').trim();
+  const pgDatabase = (source.PGDATABASE || '').trim();
+  if (pgHost && pgDatabase) {
+    const pgUser = encodeURIComponent((source.PGUSER || 'postgres').trim());
+    const pgPassword = source.PGPASSWORD ? `:${encodeURIComponent(source.PGPASSWORD)}` : '';
+    const pgPort = (source.PGPORT || '5432').trim();
+    return `postgresql://${pgUser}${pgPassword}@${pgHost}:${pgPort}/${encodeURIComponent(pgDatabase)}`;
+  }
+
+  const nodeEnv = (source.NODE_ENV || 'development').trim();
+  if (nodeEnv === 'production' || isRailwayRuntime(source)) {
+    return '';
+  }
+
+  return LOCAL_DEV_DATABASE_URL;
+}
+
+export function isLocalDatabaseHost(databaseUrl: string): boolean {
+  try {
+    const parsed = new URL(databaseUrl);
+    const host = parsed.hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
 
 export function resolveCorsOrigin(rawOrigin: string): string | string[] {
   const trimmed = rawOrigin.trim();
@@ -21,8 +68,7 @@ export const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
   corsOrigin: resolveCorsOrigin(process.env.CORS_ORIGIN || '*'),
   publicWebUrl: (process.env.PUBLIC_WEB_URL || '').trim(),
-  databaseUrl:
-    process.env.DATABASE_URL || 'postgresql://postgres@localhost:5432/mahsr_connect',
+  databaseUrl: resolveDatabaseUrl(process.env),
   jwtSecret: process.env.JWT_SECRET || DEFAULT_JWT_SECRET,
   qrSigningSecret:
     process.env.QR_SIGNING_SECRET || DEFAULT_QR_SIGNING_SECRET,
@@ -77,25 +123,43 @@ export const env = {
 export function assertSecureProductionConfig(
   config: Partial<typeof env> & { nodeEnv: string; jwtSecret: string; qrSigningSecret: string } = env
 ): void {
-  if (config.nodeEnv !== 'production') return;
+  const onRailway = isRailwayRuntime();
+  if (config.nodeEnv !== 'production' && !onRailway) return;
 
   const issues: string[] = [];
-  if (!config.jwtSecret || config.jwtSecret === DEFAULT_JWT_SECRET || config.jwtSecret.length < 32) {
-    issues.push('JWT_SECRET must be explicitly set to a strong secret (>= 32 characters) in production');
+  const dbUrl = (config.databaseUrl || '').trim();
+  if (!dbUrl) {
+    issues.push(
+      'DATABASE_URL is missing or empty. Set DATABASE_URL (for example Railway reference ${{Postgres.DATABASE_URL}}) in backend service variables'
+    );
+  } else if (dbUrl.includes('${{')) {
+    issues.push(
+      'DATABASE_URL contains an unresolved template placeholder (${{...}}). Re-link your PostgreSQL service variable in Railway'
+    );
+  } else if (onRailway && isLocalDatabaseHost(dbUrl)) {
+    issues.push(
+      'DATABASE_URL resolves to localhost inside Railway; configure it to reference the Railway PostgreSQL service rather than localhost/127.0.0.1'
+    );
   }
-  if (
-    !config.qrSigningSecret ||
-    config.qrSigningSecret === DEFAULT_QR_SIGNING_SECRET ||
-    config.qrSigningSecret.length < 32
-  ) {
-    issues.push('QR_SIGNING_SECRET must be explicitly set to a strong secret (>= 32 characters) in production');
+
+  if (config.nodeEnv === 'production') {
+    if (!config.jwtSecret || config.jwtSecret === DEFAULT_JWT_SECRET || config.jwtSecret.length < 32) {
+      issues.push('JWT_SECRET must be explicitly set to a strong secret (>= 32 characters) in production');
+    }
+    if (
+      !config.qrSigningSecret ||
+      config.qrSigningSecret === DEFAULT_QR_SIGNING_SECRET ||
+      config.qrSigningSecret.length < 32
+    ) {
+      issues.push('QR_SIGNING_SECRET must be explicitly set to a strong secret (>= 32 characters) in production');
+    }
   }
 
   if (issues.length > 0) {
     throw new Error(`[Security] Production startup blocked: ${issues.join('; ')}`);
   }
 
-  if (config.corsOrigin === '*') {
+  if (config.nodeEnv === 'production' && config.corsOrigin === '*') {
     console.warn(
       '[Security] Warning: CORS_ORIGIN is set to "*" in production. Configure explicit allowed origins before public launch.'
     );

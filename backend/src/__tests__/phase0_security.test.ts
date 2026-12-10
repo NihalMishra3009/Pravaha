@@ -7,9 +7,15 @@ import {
   assertSecureProductionConfig,
   DEFAULT_JWT_SECRET,
   DEFAULT_QR_SIGNING_SECRET,
+  resolveDatabaseUrl,
 } from '../config/env';
 import { runMigrations } from '../db/migrate';
-import { pool, query } from '../db/pool';
+import {
+  describeDatabaseTarget,
+  pool,
+  query,
+  resolvePgSslConfig,
+} from '../db/pool';
 import { seedDatabase } from '../db/seed';
 import { emitUserEvent, getSocketServer, initSocketServer } from '../realtime/socketServer';
 
@@ -250,6 +256,56 @@ describe('Phase 0 — Security Hardening & API Contract Alignment', () => {
         firebaseServiceAccountPath: '',
       })
     );
+  });
+
+  it('rejects missing/unresolved DATABASE_URL in production and selects Railway-compatible SSL safely', () => {
+    assert.equal(resolveDatabaseUrl({ NODE_ENV: 'production' }), '');
+    assert.equal(resolveDatabaseUrl({ RAILWAY_ENVIRONMENT: 'production' }), '');
+    assert.equal(
+      resolveDatabaseUrl({ NODE_ENV: 'production', DATABASE_URL: 'postgresql://u:p@postgres.railway.internal:5432/railway' }),
+      'postgresql://u:p@postgres.railway.internal:5432/railway'
+    );
+
+    assert.throws(
+      () =>
+        assertSecureProductionConfig({
+          nodeEnv: 'production',
+          databaseUrl: '',
+          jwtSecret: 'strong-prod-jwt-signing-secret-at-least-32-chars',
+          qrSigningSecret: 'strong-prod-qr-hmac-secret-at-least-32-chars',
+        }),
+      /DATABASE_URL is missing or empty/
+    );
+
+    assert.throws(
+      () =>
+        assertSecureProductionConfig({
+          nodeEnv: 'production',
+          databaseUrl: '${{Postgres.DATABASE_URL}}',
+          jwtSecret: 'strong-prod-jwt-signing-secret-at-least-32-chars',
+          qrSigningSecret: 'strong-prod-qr-hmac-secret-at-least-32-chars',
+        }),
+      /unresolved template placeholder/
+    );
+
+    assert.equal(
+      resolvePgSslConfig('postgresql://postgres:secret@postgres.railway.internal:5432/railway', { NODE_ENV: 'production' }),
+      false
+    );
+    assert.deepEqual(
+      resolvePgSslConfig('postgresql://postgres:secret@monorail.proxy.rlwy.net:12345/railway', { NODE_ENV: 'production' }),
+      { rejectUnauthorized: false }
+    );
+    assert.deepEqual(
+      resolvePgSslConfig('postgresql://postgres:secret@db.example.com:5432/app?sslmode=require', { NODE_ENV: 'development' }),
+      { rejectUnauthorized: false }
+    );
+
+    const sanitized = describeDatabaseTarget('postgresql://postgres:supersecretpass@monorail.proxy.rlwy.net:12345/railway', {
+      NODE_ENV: 'production',
+    });
+    assert.equal(sanitized, 'host=monorail.proxy.rlwy.net port=12345 db=railway ssl=enabled');
+    assert.equal(sanitized.includes('supersecretpass'), false);
   });
 
   it('enforces JWT authentication & server-authorized rooms on Socket.IO', async () => {

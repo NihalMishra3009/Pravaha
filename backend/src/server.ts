@@ -1,7 +1,7 @@
 import http from 'http';
 import { createApp } from './app';
 import { assertSecureProductionConfig, env } from './config/env';
-import { pool } from './db/pool';
+import { pool, verifyDatabaseConnection } from './db/pool';
 import { runMigrations } from './db/migrate';
 import { seedDatabase } from './db/seed';
 import { initSocketServer } from './realtime/socketServer';
@@ -11,6 +11,7 @@ import { getRailwayDataProvider } from './providers/railway';
 
 async function bootstrap() {
   assertSecureProductionConfig();
+  await verifyDatabaseConnection();
   await runMigrations();
   await seedDatabase();
 

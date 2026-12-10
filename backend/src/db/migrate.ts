@@ -1,8 +1,13 @@
 import fs from 'fs';
 import path from 'path';
-import { pool } from './pool';
+import { env } from '../config/env';
+import { describeDatabaseTarget, pool } from './pool';
 
 export async function runMigrations(): Promise<void> {
+  if (!env.databaseUrl) {
+    throw new Error('[Migrate] DATABASE_URL is missing. Aborting migrations before opening database pool.');
+  }
+
   const localDir = path.resolve(__dirname, 'migrations');
   const fallbackDir = path.resolve(__dirname, '../../src/db/migrations');
   const migrationsDir = fs.existsSync(localDir) ? localDir : fallbackDir;
@@ -11,6 +16,7 @@ export async function runMigrations(): Promise<void> {
     .filter((f) => f.endsWith('.sql'))
     .sort();
 
+  console.log(`[Migrate] Running migrations (${describeDatabaseTarget(env.databaseUrl)})`);
   const client = await pool.connect();
   try {
     await client.query(`

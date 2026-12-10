@@ -2,7 +2,7 @@ import { UserRole } from '@pravaha/contracts';
 import crypto from 'node:crypto';
 import { PoolClient, Client } from 'pg';
 import { env } from '../config/env';
-import { pool, query, registerPostCommitHook } from '../db/pool';
+import { createPgClientConfig, pool, query, registerPostCommitHook } from '../db/pool';
 import { DispatchedDomainEvent, domainEventBus } from './domainEventBus';
 import { emitOutboxEnvelope } from './socketServer';
 
@@ -127,9 +127,9 @@ export class OutboxDispatcher {
       }, pollIntervalMs);
     }
 
-    if (!this.listenClient) {
+    if (!this.listenClient && env.databaseUrl) {
       try {
-        const client = new Client({ connectionString: env.databaseUrl });
+        const client = new Client(createPgClientConfig(env.databaseUrl));
         await client.connect();
         await client.query(`LISTEN ${OUTBOX_NOTIFY_CHANNEL}`);
         client.on('notification', () => {
