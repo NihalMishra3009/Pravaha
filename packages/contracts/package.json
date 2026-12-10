@@ -24,11 +24,10 @@
     "build": "node ./scripts/build.mjs",
     "typecheck": "tsc -p tsconfig.cjs.json --noEmit"
   },
-  "peerDependencies": {
+  "dependencies": {
     "zod": "^3.24.2"
   },
   "devDependencies": {
-    "typescript": "^5.8.2",
-    "zod": "^3.24.2"
+    "typescript": "^5.8.2"
   }
 }

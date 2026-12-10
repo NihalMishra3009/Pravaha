@@ -6,11 +6,13 @@
   "main": "dist/server.js",
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "build": "tsc && node -e \"require('fs').cpSync('src/db/migrations','dist/db/migrations',{recursive:true})\"",
+    "build:contracts": "node ../packages/contracts/scripts/build.mjs",
+    "build": "npm run build:contracts && tsc && node -e \"require('fs').cpSync('src/db/migrations','dist/db/migrations',{recursive:true})\"",
     "start": "node dist/server.js",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed": "tsx src/db/seed.ts",
     "test": "node -e \"const fs=require('fs'),{execFileSync}=require('child_process');for(const f of fs.readdirSync('src/__tests__').filter(x=>x.endsWith('.test.ts')).sort()){console.log('>>> '+f);execFileSync(process.execPath,['node_modules/tsx/dist/cli.mjs','--test','--test-force-exit','src/__tests__/'+f],{stdio:'inherit'});}\"",
+    "pretypecheck": "npm run build:contracts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
