@@ -6,8 +6,10 @@
   "description": "MAHSR Connect Railway Operations Control Center (React + Vite + TypeScript)",
   "scripts": {
     "dev": "vite --port 5173 --host",
-    "build": "tsc -b && vite build",
+    "build:contracts": "node ../packages/contracts/scripts/build.mjs",
+    "build": "npm run build:contracts && tsc -b && vite build",
     "preview": "vite preview --port 5173",
+    "pretypecheck": "npm run build:contracts",
     "typecheck": "tsc --noEmit",
     "test": "node ../backend/node_modules/tsx/dist/cli.mjs --test src/__tests__/*.test.ts"
   },
