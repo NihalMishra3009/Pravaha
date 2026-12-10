@@ -1,5 +1,5 @@
 import { computeBookingFareBreakdown } from '@pravaha/contracts';
-import { RouteProp, useNavigation, useRoute } from '@react-navigation/native';
+import { CommonActions, RouteProp, useNavigation, useRoute } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as Haptics from 'expo-haptics';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -42,7 +42,7 @@ export const CoachSeatSelectionScreen: React.FC = () => {
   const route = useRoute<SeatRoute>();
   const navigation = useNavigation<SeatNav>();
   const { train, passengers: passengerCount, initialClass = 'STANDARD' } = route.params;
-  const { user, language, refreshBookings, refreshNotifications } = useApp();
+  const { user, language, refreshBookings, refreshNotifications, setSelectedBookingId } = useApp();
 
   const [coaches, setCoaches] = useState<CoachLayout[]>([]);
   const [selectedCoachCode, setSelectedCoachCode] = useState<string>('');
@@ -221,8 +221,17 @@ export const CoachSeatSelectionScreen: React.FC = () => {
       });
 
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      setSelectedBookingId(res.booking.id);
       await Promise.all([refreshBookings(), refreshNotifications()]);
-      navigation.replace('BookingConfirmation', { bookingId: res.booking.id });
+      navigation.dispatch(
+        CommonActions.reset({
+          index: 1,
+          routes: [
+            { name: 'MainTabs', params: { screen: 'HomeTab' } },
+            { name: 'BookingConfirmation', params: { bookingId: res.booking.id } },
+          ],
+        })
+      );
     } catch (e) {
       setError((e as Error).message);
       await loadSeatMap();

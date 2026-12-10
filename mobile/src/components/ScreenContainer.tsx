@@ -128,6 +128,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: SPACING.md,
     flex: 1,
+    minWidth: 0,
   },
   brandHeaderLogo: {
     padding: 0,
@@ -148,6 +149,7 @@ const styles = StyleSheet.create({
   },
   titleBlock: {
     flex: 1,
+    minWidth: 0,
   },
   title: {
     ...TYPOGRAPHY.sectionHeading,
@@ -160,6 +162,7 @@ const styles = StyleSheet.create({
   },
   rightWrap: {
     marginLeft: SPACING.sm,
+    flexShrink: 0,
   },
   scrollContent: {
     paddingHorizontal: SPACING.lg,

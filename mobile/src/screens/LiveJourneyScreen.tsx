@@ -1,6 +1,6 @@
 import type { JourneyRecoveryOfferDto } from '@pravaha/contracts';
 import { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
-import { CompositeNavigationProp, useNavigation } from '@react-navigation/native';
+import { CompositeNavigationProp, RouteProp, useNavigation, useRoute } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -42,11 +42,13 @@ type JourneyNav = CompositeNavigationProp<
 
 export const LiveJourneyScreen: React.FC = () => {
   const { t } = useTranslation();
+  const route = useRoute<RouteProp<MainTabParamList, 'JourneyTab'>>();
   const navigation = useNavigation<JourneyNav>();
   const reducedMotion = useReducedMotion();
   const {
     language,
     activeBooking,
+    setSelectedBookingId,
     simulationBySchedule,
     simulationByRun,
     simulationClock,
@@ -63,6 +65,12 @@ export const LiveJourneyScreen: React.FC = () => {
     acceptRecoveryOffer,
     requestRecoveryAssistance,
   } = useApp();
+
+  useEffect(() => {
+    if (route.params?.bookingId) {
+      setSelectedBookingId(route.params.bookingId);
+    }
+  }, [route.params?.bookingId, setSelectedBookingId]);
 
   const [recoveryBusyId, setRecoveryBusyId] = useState<string | null>(null);
 

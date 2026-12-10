@@ -1,10 +1,10 @@
 import { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
-import { CompositeNavigationProp, useNavigation } from '@react-navigation/native';
+import { CompositeNavigationProp, useFocusEffect, useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as Haptics from 'expo-haptics';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { AppButton } from '../components/AppButton';
 import { AppCard } from '../components/AppCard';
 import { AppIcon } from '../components/AppIcon';
@@ -15,7 +15,7 @@ import { SectionHeader } from '../components/SectionHeader';
 import { StationPickerModal } from '../components/StationPickerModal';
 import { StatusBadge } from '../components/StatusBadge';
 import { getLocalizedJourneyStateMeta } from '../constants/journeyStates';
-import { getStationLocalizedName } from '../constants/stations';
+import { formatDurationMinutes, getStationLocalizedName } from '../constants/stations';
 import { useApp } from '../context/AppContext';
 import { LOCALE_BY_LANGUAGE } from '../i18n';
 import {
@@ -25,6 +25,12 @@ import {
   localizeDigits,
 } from '../i18n/localeFormat';
 import { MainTabParamList, RootStackParamList } from '../navigation/types';
+import {
+  buildActiveJourneyNextStep,
+  deriveHomeBookingViewState,
+  formatCoachSeatSummary,
+  resolveRouteStationCodeForBooking,
+} from '../services/activeJourneyUtils';
 import {
   hasCompletedNotificationOnboarding,
   markNotificationOnboardingSkipped,
@@ -65,16 +71,26 @@ export const HomePlannerScreen: React.FC = () => {
     user,
     language,
     stations,
-    activeBooking,
+    bookings,
+    selectedBookingId,
+    setSelectedBookingId,
+    simulationBySchedule,
+    simulationByRun,
+    orchestrationByBooking,
     unreadCount,
     recentSearches,
     addRecentSearch,
+    refreshBookings,
+    refreshOrchestration,
+    refreshSimulation,
     isRealtimeConnected,
     notificationPermission,
     requestDeviceNotificationPermission,
   } = useApp();
 
   const [showNotifOnboarding, setShowNotifOnboarding] = useState(false);
+  const [showAnotherPlanner, setShowAnotherPlanner] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     void hasCompletedNotificationOnboarding().then((seen) => {
@@ -129,16 +145,88 @@ export const HomePlannerScreen: React.FC = () => {
     });
   };
 
-  const activeStateMeta = activeBooking
-    ? getLocalizedJourneyStateMeta(activeBooking.journeyState, t)
+  const bookingView = useMemo(
+    () => deriveHomeBookingViewState(bookings, selectedBookingId),
+    [bookings, selectedBookingId]
+  );
+  const primaryActive = bookingView.primaryActiveBooking;
+  const activeBookings = bookingView.activeBookings;
+  const latestCompleted = bookingView.completedBookings[0] ?? null;
+
+  useEffect(() => {
+    setShowAnotherPlanner(false);
+  }, [activeBookings.length]);
+
+  useFocusEffect(
+    useCallback(() => {
+      setShowAnotherPlanner(false);
+      void refreshBookings();
+    }, [refreshBookings])
+  );
+
+  useEffect(() => {
+    if (!primaryActive) return;
+    void refreshOrchestration(primaryActive.id);
+    void refreshSimulation(primaryActive.scheduleId, {
+      ...(primaryActive.trainRunId ? { trainRunId: primaryActive.trainRunId } : {}),
+      runDate: primaryActive.travelDate,
+    });
+  }, [
+    primaryActive?.id,
+    primaryActive?.scheduleId,
+    primaryActive?.trainRunId,
+    primaryActive?.travelDate,
+    refreshOrchestration,
+    refreshSimulation,
+  ]);
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await refreshBookings();
+      if (primaryActive) {
+        await Promise.all([
+          refreshOrchestration(primaryActive.id),
+          refreshSimulation(primaryActive.scheduleId, {
+            ...(primaryActive.trainRunId ? { trainRunId: primaryActive.trainRunId } : {}),
+            runDate: primaryActive.travelDate,
+          }),
+        ]);
+      }
+    } finally {
+      setRefreshing(false);
+    }
+  }, [primaryActive, refreshBookings, refreshOrchestration, refreshSimulation]);
+
+  const primarySim = primaryActive
+    ? (primaryActive.trainRunId != null ? simulationByRun[Number(primaryActive.trainRunId)] : undefined) ??
+      simulationBySchedule[primaryActive.scheduleId] ??
+      primaryActive.simulation
+    : null;
+  const primaryOrch = primaryActive ? orchestrationByBooking[primaryActive.id] : undefined;
+  const activeStateMeta = primaryActive
+    ? getLocalizedJourneyStateMeta(primaryActive.journeyState, t)
     : null;
   const passengerFirstName =
     user?.isGuest || !user?.fullName
       ? t('common.passenger')
       : user.fullName.split(' ')[0];
 
+  const showActiveDashboard = Boolean(primaryActive && activeStateMeta);
+  const shouldShowPlannerForm = !showActiveDashboard || showAnotherPlanner;
+
   return (
-    <ScreenContainer contentContainerStyle={styles.homeScrollContent}>
+    <ScreenContainer
+      contentContainerStyle={styles.homeScrollContent}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={() => void handleRefresh()}
+          tintColor={COLORS.primary}
+          colors={[COLORS.primary]}
+        />
+      }
+    >
       {/* Top Brand Header Bar */}
       <View style={styles.brandHeaderRow}>
         <PravahaLogo symbolHeight={28} showWordmark style={{ padding: 0 }} />
@@ -229,245 +317,522 @@ export const HomePlannerScreen: React.FC = () => {
         </AppCard>
       ) : null}
 
-      {/* Journey Planner Card */}
-      <AppCard elevated style={styles.plannerCard}>
-        <BrandGradientBar height={4} style={styles.cardTopAccent} />
-        <View style={styles.plannerBody}>
-          <View style={styles.plannerHeader}>
-            <Text style={[styles.plannerTitle, styles.flex]} numberOfLines={2}>
-              {t('home.planTitle')}
-            </Text>
-            <StatusBadge
-              label={
-                toStation.sequenceOrder > fromStation.sequenceOrder
-                  ? t('home.northbound')
-                  : t('home.southbound')
-              }
-            />
-          </View>
+      {/* Active Journey Companion OR Journey Planner Form */}
+      {!shouldShowPlannerForm && primaryActive && activeStateMeta ? (
+        (() => {
+          const originDisplay = getStationLocalizedName(
+            t,
+            primaryActive.origin.code,
+            primaryActive.origin.name
+          );
+          const destDisplay = getStationLocalizedName(
+            t,
+            primaryActive.destination.code,
+            primaryActive.destination.name
+          );
+          const resolvedPlatform = primarySim?.activePlatform ?? primaryActive.assignedPlatform;
+          const resolvedGate = primaryActive.boardingGate || t('home.tbaShort');
+          const delayMins = primarySim?.delayMinutes ?? 0;
+          const coachSeatText = formatCoachSeatSummary(primaryActive.passengers, t);
+          const nextStepInstruction = buildActiveJourneyNextStep({
+            booking: primaryActive,
+            orchestration: primaryOrch,
+            originDisplayName: originDisplay,
+            destDisplayName: destDisplay,
+            resolvedPlatform,
+            resolvedGate,
+            delayMinutes: delayMins,
+            t,
+          });
+          const targetNavStation = resolveRouteStationCodeForBooking(primaryActive);
 
-          <View style={styles.stationBoxGroup}>
-            <Pressable
-              onPress={() => setPickerTarget('from')}
-              accessibilityRole="button"
-              accessibilityLabel={`${t('home.fromStation')}: ${fromDisplayName}`}
-              style={({ pressed }) => [styles.stationSelector, pressed && styles.stationSelectorPressed]}
-            >
-              <View style={styles.stationLabelRow}>
-                <View style={styles.originDot} />
-                <Text style={styles.selectorTag}>{t('home.fromStation')}</Text>
-              </View>
-              <View style={styles.selectorMain}>
-                <Text style={styles.selectorName} numberOfLines={1}>
-                  {fromDisplayName}
-                </Text>
-                <View style={styles.codePill}>
-                  <Text style={styles.selectorCode}>{fromStation.code}</Text>
-                </View>
-              </View>
-            </Pressable>
-
-            <Pressable
-              onPress={handleSwap}
-              hitSlop={4}
-              style={({ pressed }) => [styles.swapBtn, pressed && styles.swapBtnPressed]}
-              accessibilityRole="button"
-              accessibilityLabel={t('home.swapA11y')}
-            >
-              <AppIcon name="swap-vertical" size={17} color={COLORS.white} />
-            </Pressable>
-
-            <Pressable
-              onPress={() => setPickerTarget('to')}
-              accessibilityRole="button"
-              accessibilityLabel={`${t('home.toStation')}: ${toDisplayName}`}
-              style={({ pressed }) => [styles.stationSelector, pressed && styles.stationSelectorPressed]}
-            >
-              <View style={styles.stationLabelRow}>
-                <AppIcon name="map-pin" size={13} color={COLORS.primary} />
-                <Text style={styles.selectorTag}>{t('home.toStation')}</Text>
-              </View>
-              <View style={styles.selectorMain}>
-                <Text style={styles.selectorName} numberOfLines={1}>
-                  {toDisplayName}
-                </Text>
-                <View style={styles.codePill}>
-                  <Text style={styles.selectorCode}>{toStation.code}</Text>
-                </View>
-              </View>
-            </Pressable>
-          </View>
-
-          {/* Date Selector */}
-          <View style={styles.subSection}>
-            <Text style={styles.selectorTag}>{t('home.departureDate')}</Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.dateRow}
-            >
-              {days.map((d) => {
-                const active = d.iso === selectedDate;
-                return (
-                  <Pressable
-                    key={d.iso}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      setSelectedDate(d.iso);
-                    }}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: active }}
-                    accessibilityLabel={`${d.dayLabel} ${d.dateNum} ${d.month}`}
-                    style={[styles.dateChip, active && styles.dateChipActive]}
-                  >
-                    <Text style={[styles.dateDay, active && styles.dateTextActive]} numberOfLines={1}>
-                      {d.dayLabel}
-                    </Text>
-                    <Text style={[styles.dateNum, active && styles.dateTextActive]}>
-                      {d.dateNum}
-                    </Text>
-                    <Text style={[styles.dateMonth, active && styles.dateTextActive]} numberOfLines={1}>
-                      {d.month}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-          </View>
-
-          {/* Passenger Counter */}
-          <View style={styles.paxRow}>
-            <View style={styles.flex}>
-              <Text style={styles.selectorTag}>{t('home.passengersLabel')}</Text>
-              <Text style={styles.paxSubtitle}>
-                {formatLocaleNumber(passengers, language)}{' '}
-                {passengers === 1 ? t('common.traveler') : t('common.travelers')} •{' '}
-                {t('home.maxSix')}
-              </Text>
-            </View>
-            <View style={styles.counterWrap}>
-              <Pressable
-                onPress={() => setPassengers((p) => Math.max(1, p - 1))}
-                hitSlop={4}
-                style={({ pressed }) => [styles.counterBtn, pressed && styles.counterBtnPressed]}
-                accessibilityRole="button"
-                accessibilityLabel={t('home.decreasePassengersA11y')}
-              >
-                <AppIcon name="minus" size={17} color={COLORS.textPrimary} />
-              </Pressable>
-              <Text style={styles.counterValue}>{formatLocaleNumber(passengers, language)}</Text>
-              <Pressable
-                onPress={() => setPassengers((p) => Math.min(6, p + 1))}
-                hitSlop={4}
-                style={({ pressed }) => [styles.counterBtn, pressed && styles.counterBtnPressed]}
-                accessibilityRole="button"
-                accessibilityLabel={t('home.increasePassengersA11y')}
-              >
-                <AppIcon name="plus" size={17} color={COLORS.textPrimary} />
-              </Pressable>
-            </View>
-          </View>
-
-          {validationError ? (
-            <View style={styles.errorBox}>
-              <AppIcon name="alert-circle" size={16} color={COLORS.error} />
-              <Text style={styles.errorText}>{validationError}</Text>
-            </View>
-          ) : null}
-
-          <AppButton
-            title={t('home.searchBtn')}
-            onPress={() => void handleSearch()}
-            icon={<AppIcon name="search" size={18} color={COLORS.white} />}
-          />
-        </View>
-      </AppCard>
-
-      {/* Upcoming Journey Card */}
-      {activeBooking && activeStateMeta ? (
-        <View style={styles.sectionBlock}>
-          <SectionHeader
-            title={t('home.activeJourney')}
-            actionLabel={t('home.allTickets')}
-            onAction={() => navigation.navigate('TicketsTab')}
-          />
-
-          <AppCard
-            highlighted
-            onPress={() => {
-              if (activeBooking.journeyState === 'ONBOARD' || activeBooking.journeyState === 'ARRIVING') {
-                navigation.navigate('JourneyTab', { bookingId: activeBooking.id });
-              } else {
-                navigation.navigate('PlatformBoarding', { bookingId: activeBooking.id });
-              }
-            }}
-          >
-            <View style={styles.activeTop}>
-              <View style={styles.flex}>
-                <Text style={styles.trainMeta}>
-                  {t('home.trainPrefix', {
-                    number: localizeDigits(activeBooking.trainNumber, language),
-                  })}{' '}
-                  • {activeBooking.trainName}
-                </Text>
-                <Text style={styles.routeLine}>
-                  {activeBooking.origin.code} → {activeBooking.destination.code}
-                </Text>
-              </View>
-              <StatusBadge
-                label={activeStateMeta.label}
-                color={activeStateMeta.color}
-                backgroundColor={activeStateMeta.bg}
-                pulse={activeBooking.journeyState === 'ONBOARD' || activeBooking.journeyState === 'BOARDING'}
-              />
-            </View>
-
-            <View style={styles.activeInfoRow}>
-              <Text style={styles.activeInfoText}>
-                {formatLocaleDate(activeBooking.travelDate, language)} • {t('common.dep')}{' '}
-                {formatLocaleTime(activeBooking.origin.departureTime, language)}
-              </Text>
-              <Text style={styles.activeInfoAccent}>
-                {t('common.platform')}{' '}
-                {formatLocaleNumber(activeBooking.assignedPlatform, language)} •{' '}
-                {activeBooking.boardingGate}
-              </Text>
-            </View>
-
-            <View style={styles.quickBtnRow}>
-              <AppButton
-                title={t('home.qrTicketBtn')}
-                variant="secondary"
-                compact
-                style={styles.flex}
-                onPress={() => navigation.navigate('QrTicket', { bookingId: activeBooking.id })}
-              />
-              <AppButton
-                title={t('home.stationNavBtn')}
-                variant="secondary"
-                compact
-                style={styles.flex}
-                onPress={() =>
-                  navigation.navigate('StationTab', {
-                    stationCode: activeBooking.origin.code,
-                    bookingId: activeBooking.id,
-                  })
+          return (
+            <View style={styles.sectionBlock}>
+              <SectionHeader
+                title={
+                  activeBookings.length > 1
+                    ? t('home.activeJourneysCount', {
+                        count: formatLocaleNumber(activeBookings.length, language),
+                      })
+                    : t('home.activeJourney')
                 }
+                actionLabel={t('home.allTickets')}
+                onAction={() => navigation.navigate('TicketsTab')}
               />
+
+              {activeBookings.length > 1 ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.upcomingSwitcherRow}
+                >
+                  {activeBookings.map((item) => {
+                    const isSelected = item.id === primaryActive.id;
+                    const itemMeta = getLocalizedJourneyStateMeta(item.journeyState, t);
+                    return (
+                      <Pressable
+                        key={item.id}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          setSelectedBookingId(item.id);
+                        }}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: isSelected }}
+                        accessibilityLabel={`${item.origin.code} to ${item.destination.code}, ${item.travelDate}`}
+                        style={[
+                          styles.upcomingPill,
+                          isSelected && styles.upcomingPillActive,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.upcomingPillRoute,
+                            isSelected && styles.upcomingPillRouteActive,
+                          ]}
+                        >
+                          {item.origin.code} → {item.destination.code}
+                        </Text>
+                        <Text style={styles.upcomingPillMeta} numberOfLines={1}>
+                          {formatLocaleDate(item.travelDate, language)} • {itemMeta.shortLabel}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              ) : null}
+
+              <AppCard elevated highlighted style={styles.plannerCard}>
+                <BrandGradientBar height={4} style={styles.cardTopAccent} />
+                <View style={styles.plannerBody}>
+                  {/* Status & PNR Row */}
+                  <View style={styles.badgeCluster}>
+                    <StatusBadge
+                      label={t('home.bookingConfirmedBadge')}
+                      color={COLORS.success}
+                      backgroundColor={COLORS.successBackground}
+                    />
+                    <StatusBadge
+                      label={activeStateMeta.label}
+                      color={activeStateMeta.color}
+                      backgroundColor={activeStateMeta.bg}
+                      pulse={
+                        primaryActive.journeyState === 'ONBOARD' ||
+                        primaryActive.journeyState === 'BOARDING'
+                      }
+                    />
+                    {delayMins > 0 ? (
+                      <StatusBadge
+                        label={t('home.delayedByMins', {
+                          mins: formatLocaleNumber(delayMins, language),
+                        })}
+                        color={COLORS.warning}
+                        backgroundColor={COLORS.warningBackground}
+                      />
+                    ) : null}
+                  </View>
+
+                  <View style={styles.trainRefRow}>
+                    <Text style={[styles.plannerTitle, styles.flex]} numberOfLines={2}>
+                      {t('home.trainPrefix', {
+                        number: localizeDigits(primaryActive.trainNumber, language),
+                      })}{' '}
+                      • {primaryActive.trainName}
+                    </Text>
+                    <View style={styles.refPill}>
+                      <Text style={styles.refPillLabel}>{t('home.pnrRefLabel')}</Text>
+                      <Text style={styles.refPillCode}>{primaryActive.bookingRef}</Text>
+                    </View>
+                  </View>
+
+                  {/* Route & Departure Schedule */}
+                  <View style={styles.companionRouteBox}>
+                    <View style={styles.flex}>
+                      <Text style={styles.companionCode}>{primaryActive.origin.code}</Text>
+                      <Text style={styles.companionStation} numberOfLines={1}>
+                        {originDisplay}
+                      </Text>
+                      <Text style={styles.companionTime}>
+                        {t('common.dep')}{' '}
+                        {formatLocaleTime(primaryActive.origin.departureTime, language)}
+                      </Text>
+                    </View>
+
+                    <View style={styles.routeCenterCol}>
+                      <Text style={styles.durationText}>
+                        {formatDurationMinutes(primaryActive.durationMinutes, t, language)}
+                      </Text>
+                      <AppIcon name="arrow-right" size={18} color={COLORS.primary} />
+                      <Text style={styles.travelDateText}>
+                        {formatLocaleDate(primaryActive.travelDate, language)}
+                      </Text>
+                    </View>
+
+                    <View style={[styles.flex, styles.alignRight]}>
+                      <Text style={styles.companionCode}>{primaryActive.destination.code}</Text>
+                      <Text style={[styles.companionStation, styles.textRight]} numberOfLines={1}>
+                        {destDisplay}
+                      </Text>
+                      <Text style={[styles.companionTime, styles.textRight]}>
+                        {t('common.arr')}{' '}
+                        {formatLocaleTime(primaryActive.destination.arrivalTime, language)}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {/* Platform, Coach/Seat & Passenger Summary */}
+                  <View style={styles.companionMetaGrid}>
+                    <View style={styles.companionMetaTile}>
+                      <Text style={styles.metaTileLabel}>{t('home.platformGateLabel')}</Text>
+                      <Text style={styles.metaTileValueAccent} numberOfLines={1}>
+                        {resolvedPlatform > 0
+                          ? `${t('common.platform')} ${formatLocaleNumber(resolvedPlatform, language)}`
+                          : t('home.tbaShort')}
+                        {' • '}
+                        {resolvedGate}
+                      </Text>
+                    </View>
+                    <View style={styles.companionMetaTile}>
+                      <Text style={styles.metaTileLabel}>{t('home.coachSeatLabel')}</Text>
+                      <Text style={styles.metaTileValue} numberOfLines={2}>
+                        {coachSeatText}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.companionMetaTile}>
+                    <Text style={styles.metaTileLabel}>{t('home.passengersCountLabel')}</Text>
+                    <Text style={styles.metaTileValue}>
+                      {t('home.passengersCountValue', {
+                        count: formatLocaleNumber(primaryActive.passengers.length, language),
+                      })}
+                      {primaryActive.passengers[0]?.fullName
+                        ? ` • ${primaryActive.passengers[0].fullName}`
+                        : ''}
+                    </Text>
+                  </View>
+
+                  {/* Current Status & Next Step Instructions */}
+                  <View style={styles.nextStepBox}>
+                    <View style={styles.nextStepHeader}>
+                      <AppIcon name="info" size={15} color={COLORS.primary} />
+                      <Text style={styles.nextStepLabel}>{t('home.nextStepLabel')}</Text>
+                    </View>
+                    <Text style={styles.nextStepText}>{nextStepInstruction}</Text>
+                  </View>
+
+                  {/* Primary Action — Open Route */}
+                  <AppButton
+                    title={t('home.openRouteBtn')}
+                    icon={<AppIcon name="navigation" size={18} color={COLORS.white} />}
+                    onPress={() => {
+                      setSelectedBookingId(primaryActive.id);
+                      navigation.navigate('StationTab', {
+                        stationCode: targetNavStation,
+                        bookingId: primaryActive.id,
+                      });
+                    }}
+                  />
+
+                  {/* Secondary Companion Actions */}
+                  <View style={styles.quickBtnRow}>
+                    <AppButton
+                      title={t('home.viewTicketBtn')}
+                      variant="secondary"
+                      compact
+                      style={styles.flex}
+                      icon={<AppIcon name="qr-code" size={15} color={COLORS.primary} />}
+                      onPress={() => {
+                        setSelectedBookingId(primaryActive.id);
+                        navigation.navigate('QrTicket', { bookingId: primaryActive.id });
+                      }}
+                    />
+                    <AppButton
+                      title={t('home.trackJourneyBtn')}
+                      variant="secondary"
+                      compact
+                      style={styles.flex}
+                      icon={<AppIcon name="zap" size={15} color={COLORS.primary} />}
+                      onPress={() => {
+                        setSelectedBookingId(primaryActive.id);
+                        navigation.navigate('JourneyTab', { bookingId: primaryActive.id });
+                      }}
+                    />
+                  </View>
+
+                  <AppButton
+                    title={t('home.journeyDetailsBtn')}
+                    variant="ghost"
+                    compact
+                    onPress={() => {
+                      setSelectedBookingId(primaryActive.id);
+                      navigation.navigate('BookingConfirmation', { bookingId: primaryActive.id });
+                    }}
+                  />
+                </View>
+              </AppCard>
+
               <AppButton
-                title={t('home.boardingBtn')}
+                title={t('home.planAnotherTripBtn')}
                 variant="ghost"
                 compact
-                style={styles.flex}
-                onPress={() => navigation.navigate('PlatformBoarding', { bookingId: activeBooking.id })}
+                icon={<AppIcon name="search" size={16} color={COLORS.primary} />}
+                onPress={() => setShowAnotherPlanner(true)}
+              />
+            </View>
+          );
+        })()
+      ) : (
+        <>
+          {showActiveDashboard ? (
+            <AppButton
+              title={t('home.backToActiveJourneyBtn')}
+              variant="secondary"
+              compact
+              icon={<AppIcon name="chevron-left" size={16} color={COLORS.primary} />}
+              onPress={() => setShowAnotherPlanner(false)}
+            />
+          ) : null}
+
+          {/* Journey Planner Card */}
+          <AppCard elevated style={styles.plannerCard}>
+            <BrandGradientBar height={4} style={styles.cardTopAccent} />
+            <View style={styles.plannerBody}>
+              <View style={styles.plannerHeader}>
+                <Text style={[styles.plannerTitle, styles.flex]} numberOfLines={2}>
+                  {t('home.planTitle')}
+                </Text>
+                <StatusBadge
+                  label={
+                    toStation.sequenceOrder > fromStation.sequenceOrder
+                      ? t('home.northbound')
+                      : t('home.southbound')
+                  }
+                />
+              </View>
+
+              <View style={styles.stationBoxGroup}>
+                <Pressable
+                  onPress={() => setPickerTarget('from')}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${t('home.fromStation')}: ${fromDisplayName}`}
+                  style={({ pressed }) => [
+                    styles.stationSelector,
+                    pressed && styles.stationSelectorPressed,
+                  ]}
+                >
+                  <View style={styles.stationLabelRow}>
+                    <View style={styles.originDot} />
+                    <Text style={styles.selectorTag}>{t('home.fromStation')}</Text>
+                  </View>
+                  <View style={styles.selectorMain}>
+                    <Text style={styles.selectorName} numberOfLines={1}>
+                      {fromDisplayName}
+                    </Text>
+                    <View style={styles.codePill}>
+                      <Text style={styles.selectorCode}>{fromStation.code}</Text>
+                    </View>
+                  </View>
+                </Pressable>
+
+                <Pressable
+                  onPress={handleSwap}
+                  hitSlop={4}
+                  style={({ pressed }) => [styles.swapBtn, pressed && styles.swapBtnPressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('home.swapA11y')}
+                >
+                  <AppIcon name="swap-vertical" size={17} color={COLORS.white} />
+                </Pressable>
+
+                <Pressable
+                  onPress={() => setPickerTarget('to')}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${t('home.toStation')}: ${toDisplayName}`}
+                  style={({ pressed }) => [
+                    styles.stationSelector,
+                    pressed && styles.stationSelectorPressed,
+                  ]}
+                >
+                  <View style={styles.stationLabelRow}>
+                    <AppIcon name="map-pin" size={13} color={COLORS.primary} />
+                    <Text style={styles.selectorTag}>{t('home.toStation')}</Text>
+                  </View>
+                  <View style={styles.selectorMain}>
+                    <Text style={styles.selectorName} numberOfLines={1}>
+                      {toDisplayName}
+                    </Text>
+                    <View style={styles.codePill}>
+                      <Text style={styles.selectorCode}>{toStation.code}</Text>
+                    </View>
+                  </View>
+                </Pressable>
+              </View>
+
+              {/* Date Selector */}
+              <View style={styles.subSection}>
+                <Text style={styles.selectorTag}>{t('home.departureDate')}</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.dateRow}
+                >
+                  {days.map((d) => {
+                    const active = d.iso === selectedDate;
+                    return (
+                      <Pressable
+                        key={d.iso}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          setSelectedDate(d.iso);
+                        }}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                        accessibilityLabel={`${d.dayLabel} ${d.dateNum} ${d.month}`}
+                        style={[styles.dateChip, active && styles.dateChipActive]}
+                      >
+                        <Text
+                          style={[styles.dateDay, active && styles.dateTextActive]}
+                          numberOfLines={1}
+                        >
+                          {d.dayLabel}
+                        </Text>
+                        <Text style={[styles.dateNum, active && styles.dateTextActive]}>
+                          {d.dateNum}
+                        </Text>
+                        <Text
+                          style={[styles.dateMonth, active && styles.dateTextActive]}
+                          numberOfLines={1}
+                        >
+                          {d.month}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+
+              {/* Passenger Counter */}
+              <View style={styles.paxRow}>
+                <View style={styles.flex}>
+                  <Text style={styles.selectorTag}>{t('home.passengersLabel')}</Text>
+                  <Text style={styles.paxSubtitle}>
+                    {formatLocaleNumber(passengers, language)}{' '}
+                    {passengers === 1 ? t('common.traveler') : t('common.travelers')} •{' '}
+                    {t('home.maxSix')}
+                  </Text>
+                </View>
+                <View style={styles.counterWrap}>
+                  <Pressable
+                    onPress={() => setPassengers((p) => Math.max(1, p - 1))}
+                    hitSlop={4}
+                    style={({ pressed }) => [
+                      styles.counterBtn,
+                      pressed && styles.counterBtnPressed,
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('home.decreasePassengersA11y')}
+                  >
+                    <AppIcon name="minus" size={17} color={COLORS.textPrimary} />
+                  </Pressable>
+                  <Text style={styles.counterValue}>{formatLocaleNumber(passengers, language)}</Text>
+                  <Pressable
+                    onPress={() => setPassengers((p) => Math.min(6, p + 1))}
+                    hitSlop={4}
+                    style={({ pressed }) => [
+                      styles.counterBtn,
+                      pressed && styles.counterBtnPressed,
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('home.increasePassengersA11y')}
+                  >
+                    <AppIcon name="plus" size={17} color={COLORS.textPrimary} />
+                  </Pressable>
+                </View>
+              </View>
+
+              {validationError ? (
+                <View style={styles.errorBox}>
+                  <AppIcon name="alert-circle" size={16} color={COLORS.error} />
+                  <Text style={styles.errorText}>{validationError}</Text>
+                </View>
+              ) : null}
+
+              <AppButton
+                title={t('home.searchBtn')}
+                onPress={() => void handleSearch()}
+                icon={<AppIcon name="search" size={18} color={COLORS.white} />}
               />
             </View>
           </AppCard>
-        </View>
-      ) : null}
 
-      {/* Recent Searches */}
-      {recentSearches.length > 0 ? (
+          {/* Completed Journey Summary when no active upcoming ticket exists */}
+          {latestCompleted ? (
+            (() => {
+              const completedMeta = getLocalizedJourneyStateMeta(latestCompleted.journeyState, t);
+              return (
+                <View style={styles.sectionBlock}>
+                  <SectionHeader
+                    title={t('home.completedJourneyTitle')}
+                    actionLabel={t('home.allTickets')}
+                    onAction={() => navigation.navigate('TicketsTab')}
+                  />
+                  <AppCard variant="secondary">
+                    <View style={styles.activeTop}>
+                      <View style={styles.flex}>
+                        <Text style={styles.trainMeta}>
+                          {t('home.trainPrefix', {
+                            number: localizeDigits(latestCompleted.trainNumber, language),
+                          })}{' '}
+                          • {latestCompleted.trainName}
+                        </Text>
+                        <Text style={styles.routeLine}>
+                          {latestCompleted.origin.code} → {latestCompleted.destination.code}
+                        </Text>
+                      </View>
+                      <StatusBadge
+                        label={completedMeta.label}
+                        color={completedMeta.color}
+                        backgroundColor={completedMeta.bg}
+                      />
+                    </View>
+                    <View style={styles.activeInfoRow}>
+                      <Text style={styles.activeInfoText}>
+                        {formatLocaleDate(latestCompleted.travelDate, language)} •{' '}
+                        {t('home.pnrRefLabel')}: {latestCompleted.bookingRef}
+                      </Text>
+                    </View>
+                    <View style={styles.quickBtnRow}>
+                      <AppButton
+                        title={t('home.viewTicketBtn')}
+                        variant="secondary"
+                        compact
+                        style={styles.flex}
+                        onPress={() =>
+                          navigation.navigate('QrTicket', { bookingId: latestCompleted.id })
+                        }
+                      />
+                      <AppButton
+                        title={t('home.journeyDetailsBtn')}
+                        variant="ghost"
+                        compact
+                        style={styles.flex}
+                        onPress={() =>
+                          navigation.navigate('BookingConfirmation', {
+                            bookingId: latestCompleted.id,
+                          })
+                        }
+                      />
+                    </View>
+                  </AppCard>
+                </View>
+              );
+            })()
+          ) : null}
+        </>
+      )}
+
+      {/* Recent Searches (shown in planner mode) */}
+      {shouldShowPlannerForm && recentSearches.length > 0 ? (
         <View style={styles.sectionBlock}>
           <SectionHeader title={t('home.recentSearches')} />
           <ScrollView
@@ -872,7 +1237,165 @@ const styles = StyleSheet.create({
   quickBtnRow: {
     flexDirection: 'row',
     gap: SPACING.sm,
-    marginTop: SPACING.md,
+    marginTop: SPACING.xs,
+  },
+  upcomingSwitcherRow: {
+    gap: SPACING.sm,
+  },
+  upcomingPill: {
+    backgroundColor: COLORS.surfaceSecondary,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm,
+    minWidth: 132,
+  },
+  upcomingPillActive: {
+    backgroundColor: COLORS.surfaceTint,
+    borderColor: COLORS.primary,
+    borderWidth: 1.5,
+  },
+  upcomingPillRoute: {
+    ...TYPOGRAPHY.label,
+    color: COLORS.textPrimary,
+  },
+  upcomingPillRouteActive: {
+    color: COLORS.primary,
+  },
+  upcomingPillMeta: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+    marginTop: 2,
+  },
+  badgeCluster: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: SPACING.xs,
+    alignItems: 'center',
+  },
+  trainRefRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: SPACING.sm,
+  },
+  refPill: {
+    backgroundColor: COLORS.surfaceSecondary,
+    borderRadius: RADII.sm,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: 4,
+    alignItems: 'flex-end',
+  },
+  refPillLabel: {
+    fontFamily: FONT_FAMILIES.bodyMedium,
+    fontSize: 10,
+    color: COLORS.textSecondary,
+  },
+  refPillCode: {
+    fontFamily: FONT_FAMILIES.bodyBold,
+    fontSize: 12,
+    color: COLORS.primary,
+  },
+  companionRouteBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    backgroundColor: COLORS.surfaceSecondary,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.md,
+  },
+  companionCode: {
+    ...TYPOGRAPHY.pageHeading,
+    color: COLORS.textPrimary,
+  },
+  companionStation: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+    marginTop: 1,
+  },
+  companionTime: {
+    ...TYPOGRAPHY.captionMedium,
+    color: COLORS.primary,
+    marginTop: 3,
+    fontWeight: '600',
+  },
+  routeCenterCol: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+    paddingHorizontal: SPACING.xs,
+  },
+  durationText: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+  },
+  travelDateText: {
+    fontFamily: FONT_FAMILIES.bodyMedium,
+    fontSize: 11,
+    color: COLORS.textSecondary,
+  },
+  alignRight: {
+    alignItems: 'flex-end',
+  },
+  textRight: {
+    textAlign: 'right',
+  },
+  companionMetaGrid: {
+    flexDirection: 'row',
+    gap: SPACING.sm,
+  },
+  companionMetaTile: {
+    flex: 1,
+    backgroundColor: COLORS.surfaceSecondary,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm,
+    gap: 2,
+  },
+  metaTileLabel: {
+    fontFamily: FONT_FAMILIES.bodyMedium,
+    fontSize: 11,
+    color: COLORS.textSecondary,
+  },
+  metaTileValue: {
+    ...TYPOGRAPHY.bodyMedium,
+    color: COLORS.textPrimary,
+  },
+  metaTileValueAccent: {
+    ...TYPOGRAPHY.bodyMedium,
+    color: COLORS.primary,
+    fontWeight: '700',
+  },
+  nextStepBox: {
+    backgroundColor: COLORS.surfaceTint,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm + 2,
+    gap: 4,
+  },
+  nextStepHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  nextStepLabel: {
+    ...TYPOGRAPHY.label,
+    color: COLORS.primary,
+  },
+  nextStepText: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textPrimary,
+    lineHeight: 19,
   },
   recentRow: {
     gap: SPACING.sm,

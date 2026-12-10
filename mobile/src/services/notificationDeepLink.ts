@@ -78,6 +78,14 @@ export function parseDeepLinkPayload(url: string): RawPushTapPayload | null {
       deepLink: cleaned,
     };
   }
+  const stationMatch = /^pravaha:\/\/station(?:\/([^/?#]+))?/i.exec(cleaned);
+  if (stationMatch) {
+    return {
+      actionType: 'OPEN_STATION_NAV',
+      stationCode: stationMatch[1] ? stationMatch[1].toUpperCase() : undefined,
+      deepLink: cleaned,
+    };
+  }
   if (/^pravaha:\/\/notifications/i.test(cleaned)) {
     return { deepLink: cleaned };
   }

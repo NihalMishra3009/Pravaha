@@ -20,6 +20,11 @@ import React, {
 import { AppState, Linking, Platform } from 'react-native';
 import { FALLBACK_MAHSR_STATIONS } from '../constants/stations';
 import i18n, { setI18nLanguage } from '../i18n';
+import {
+  isBookingCancelled,
+  isBookingCompleted,
+  selectPrimaryActiveBooking,
+} from '../services/activeJourneyUtils';
 import { ApiError, apiClient } from '../services/apiClient';
 import { classifyAuthFailure, logAuthStage } from '../services/authDiagnostics';
 import {
@@ -444,6 +449,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       setBookings(res.bookings);
       bookingsRef.current = res.bookings;
+      if (selectedBookingIdRef.current) {
+        const selected = res.bookings.find((b) => b.id === selectedBookingIdRef.current);
+        if (!selected || isBookingCancelled(selected)) {
+          setSelectedBookingId(null);
+        }
+      }
       const sims: Record<number, SimulationStateSnapshot> = {};
       const runSims: Record<number, SimulationStateSnapshot> = {};
       const preferredRunBySchedule = new Map<number, number>();
@@ -1777,17 +1788,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const activeBooking = useMemo(() => {
+    const primaryActive = selectPrimaryActiveBooking(bookings, selectedBookingId);
+    if (primaryActive) return primaryActive;
     if (selectedBookingId) {
-      const found = bookings.find((b) => b.id === selectedBookingId);
-      if (found) return found;
+      const selectedNonCancelled = bookings.find(
+        (b) => b.id === selectedBookingId && !isBookingCancelled(b)
+      );
+      if (selectedNonCancelled) return selectedNonCancelled;
     }
-    return (
-      bookings.find(
-        (b) => b.journeyState !== 'CANCELLED' && b.journeyState !== 'COMPLETED'
-      ) ??
-      bookings[0] ??
-      null
-    );
+    return bookings.find(isBookingCompleted) ?? null;
   }, [bookings, selectedBookingId]);
 
   const freshness = useMemo(

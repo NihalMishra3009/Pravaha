@@ -72,7 +72,11 @@ export const BookingConfirmationScreen: React.FC = () => {
     <ScreenContainer
       title={t('bookingConfirm.title')}
       subtitle={t('bookingConfirm.refLabel', { ref: booking.bookingRef })}
-      onBack={() => navigation.navigate('MainTabs', { screen: 'HomeTab' })}
+      onBack={() =>
+        navigation.canGoBack()
+          ? navigation.goBack()
+          : navigation.navigate('MainTabs', { screen: 'HomeTab' })
+      }
     >
       <Animated.View
         entering={reducedMotion ? undefined : ZoomIn.duration(MOTION.standard)}
@@ -210,6 +214,10 @@ export const BookingConfirmationScreen: React.FC = () => {
             onPress={() =>
               navigation.navigate('MainTabs', {
                 screen: 'StationTab',
+                params: {
+                  stationCode: booking.origin.code,
+                  bookingId: booking.id,
+                },
               })
             }
           />
