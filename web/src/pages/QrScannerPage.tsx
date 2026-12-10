@@ -76,22 +76,30 @@ function describeCameraError(err: unknown): string {
   return `Camera unavailable (${e?.message || 'Unknown error'}). Use the manual ticket validation fallback below.`;
 }
 
-function tryJsQrDecode(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D): string | null {
+function tryJsQrDecode(
+  canvas: HTMLCanvasElement,
+  ctx: CanvasRenderingContext2D,
+  tryFullAndInvert: boolean
+): string | null {
   const { width, height } = canvas;
   if (width < 10 || height < 10) return null;
 
-  // 1. Center 72% ROI crop (helps when phone is framed inside reticle)
-  const cropW = Math.floor(width * 0.72);
-  const cropH = Math.floor(height * 0.72);
+  const inversionAttempts = tryFullAndInvert ? 'attemptBoth' : 'dontInvert';
+
+  // 1. Center 68% ROI crop (fast path when phone QR is framed inside reticle)
+  const cropW = Math.floor(width * 0.68);
+  const cropH = Math.floor(height * 0.68);
   const startX = Math.floor((width - cropW) / 2);
   const startY = Math.floor((height - cropH) / 2);
   const roiData = ctx.getImageData(startX, startY, cropW, cropH);
   const roiDecoded = jsQR(roiData.data, roiData.width, roiData.height, {
-    inversionAttempts: 'attemptBoth',
+    inversionAttempts,
   });
   if (roiDecoded?.data) return roiDecoded.data;
 
-  // 2. Full frame fallback
+  if (!tryFullAndInvert) return null;
+
+  // 2. Full frame fallback (only on periodic deep-scan ticks)
   const fullData = ctx.getImageData(0, 0, width, height);
   const fullDecoded = jsQR(fullData.data, fullData.width, fullData.height, {
     inversionAttempts: 'attemptBoth',
@@ -101,7 +109,7 @@ function tryJsQrDecode(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D)
 
 export const QrScannerPage: React.FC = () => {
   const queryClient = useQueryClient();
-  const { pushToast } = useOperations();
+  const { pushToast, isWsConnected } = useOperations();
 
   const [manualInput, setManualInput] = useState('');
   const [expectedScheduleId, setExpectedScheduleId] = useState<string>('');
@@ -127,11 +135,12 @@ export const QrScannerPage: React.FC = () => {
   const activeVisiblePayloadRef = useRef<string>('');
   const lastSeenAtRef = useRef<number>(0);
   const isPendingRef = useRef<boolean>(false);
+  const scanTickCountRef = useRef<number>(0);
 
   const trainsQuery = useQuery({
     queryKey: ['ops', 'trains'],
     queryFn: () => opsApi.getTrains(),
-    refetchInterval: 4000,
+    refetchInterval: isWsConnected ? 15000 : 4000,
   });
 
   const trains = trainsQuery.data?.trains ?? [];
@@ -276,23 +285,54 @@ export const QrScannerPage: React.FC = () => {
   }, [refreshCameras, stopCamera]);
 
   const decodeFrame = useCallback(
-    async (canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D): Promise<string | null> => {
-      // 1. Native Chromium BarcodeDetector (fast & reliable on dense screen QR codes)
+    async (
+      video: HTMLVideoElement,
+      canvas: HTMLCanvasElement
+    ): Promise<string | null> => {
+      const tick = scanTickCountRef.current;
+      scanTickCountRef.current = (tick + 1) % 60;
+
+      // 1. Native Chromium BarcodeDetector directly on <video> (zero CPU canvas readback)
       if (barcodeDetectorRef.current) {
         try {
-          const hits = await barcodeDetectorRef.current.detect(canvas);
+          const hits = await barcodeDetectorRef.current.detect(video);
           const raw = hits.find((h) => h.rawValue)?.rawValue;
           if (raw) {
             setDecoderEngine('BarcodeDetector');
             return raw;
           }
         } catch {
-          // Fall through to ZXing / jsQR
+          // Fall through to canvas decoders
+        }
+        // When BarcodeDetector is supported, only run heavier software decoders every 4th tick
+        if (tick % 4 !== 0) {
+          return null;
         }
       }
 
-      // 2. @zxing/browser BrowserQRCodeReader
-      if (zxReaderRef.current) {
+      // Downscale scan canvas to <= 640px wide (~4x fewer pixels than 1280x720)
+      const scale = Math.min(1, 640 / video.videoWidth);
+      const targetW = Math.max(160, Math.round(video.videoWidth * scale));
+      const targetH = Math.max(120, Math.round(video.videoHeight * scale));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return null;
+      ctx.drawImage(video, 0, 0, targetW, targetH);
+
+      // 2. jsQR fast center ROI (plus periodic full-frame & inverted pass every 3rd tick)
+      const deepPass = tick % 3 === 0;
+      const jsQrText = tryJsQrDecode(canvas, ctx, deepPass);
+      if (jsQrText) {
+        setDecoderEngine('jsQR');
+        return jsQrText;
+      }
+
+      // 3. @zxing/browser fallback on deep-scan ticks
+      if (deepPass && zxReaderRef.current) {
         try {
           const res = zxReaderRef.current.decodeFromCanvas(canvas);
           const text = res.getText();
@@ -303,13 +343,6 @@ export const QrScannerPage: React.FC = () => {
         } catch {
           // NotFoundException on frames without a QR code is expected
         }
-      }
-
-      // 3. jsQR (center ROI crop + full frame with inversionAttempts)
-      const jsQrText = tryJsQrDecode(canvas, ctx);
-      if (jsQrText) {
-        setDecoderEngine('jsQR');
-        return jsQrText;
       }
 
       return null;
@@ -328,23 +361,19 @@ export const QrScannerPage: React.FC = () => {
       const canvas = canvasRef.current;
 
       if (video && canvas && video.readyState >= video.HAVE_CURRENT_DATA && video.videoWidth > 0) {
-        if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
-          canvas.width = video.videoWidth;
-          canvas.height = video.videoHeight;
-          setStreamResolution(`${video.videoWidth}×${video.videoHeight}`);
-        }
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (ctx) {
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          const decoded = await decodeFrame(canvas, ctx);
+        const resLabel = `${video.videoWidth}×${video.videoHeight}`;
+        setStreamResolution((prev) => (prev === resLabel ? prev : resLabel));
+
+        if (!isPendingRef.current) {
+          const decoded = await decodeFrame(video, canvas);
 
           if (decoded) {
             lastSeenAtRef.current = Date.now();
-            if (decoded !== activeVisiblePayloadRef.current && !isPendingRef.current) {
+            if (decoded !== activeVisiblePayloadRef.current) {
               activeVisiblePayloadRef.current = decoded;
               setCameraStatus('holding');
               scanMutation.mutate({ qrPayload: decoded });
-            } else if (decoded === activeVisiblePayloadRef.current) {
+            } else {
               setCameraStatus('holding');
             }
           } else if (
@@ -361,15 +390,16 @@ export const QrScannerPage: React.FC = () => {
       }
 
       if (streamRef.current) {
+        const nextDelayMs = isPendingRef.current || activeVisiblePayloadRef.current ? 280 : 140;
         timerRef.current = window.setTimeout(() => {
           void runTick();
-        }, 120);
+        }, nextDelayMs);
       }
     };
 
     timerRef.current = window.setTimeout(() => {
       void runTick();
-    }, 150);
+    }, 140);
   }, [decodeFrame, scanMutation]);
 
   const startCamera = useCallback(
@@ -421,6 +451,18 @@ export const QrScannerPage: React.FC = () => {
         const activeDeviceId = activeTrack?.getSettings()?.deviceId;
         if (activeDeviceId) {
           setSelectedDeviceId(activeDeviceId);
+        }
+        try {
+          const caps = activeTrack?.getCapabilities?.() as
+            | { focusMode?: string[] }
+            | undefined;
+          if (caps?.focusMode?.includes('continuous')) {
+            await activeTrack.applyConstraints({
+              advanced: [{ focusMode: 'continuous' } as unknown as MediaTrackConstraintSet],
+            });
+          }
+        } catch {
+          // Camera driver does not expose continuous autofocus constraint
         }
 
         const videoEl = videoRef.current;

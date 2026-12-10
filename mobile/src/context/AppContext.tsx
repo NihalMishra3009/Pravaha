@@ -333,6 +333,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const tokenRef = useRef<string | null>(null);
   tokenRef.current = token;
+  const lastSimPersistAtRef = useRef<number>(0);
   const bookingsRef = useRef<BookingDetail[]>([]);
   bookingsRef.current = bookings;
   const selectedBookingIdRef = useRef<string | null>(null);
@@ -909,10 +910,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         const pinnedRunId = resolvePinnedRunId(sim.scheduleId);
         setSimulationBySchedule((prev) => {
-          const reconciled = reconcileRunSimulation(prev[sim.scheduleId], sim, pinnedRunId);
-          if (!reconciled || reconciled === prev[sim.scheduleId]) return prev;
+          const prevForSchedule = prev[sim.scheduleId];
+          const reconciled = reconcileRunSimulation(prevForSchedule, sim, pinnedRunId);
+          if (!reconciled || reconciled === prevForSchedule) return prev;
           const next = { ...prev, [sim.scheduleId]: reconciled };
-          if (activeUserIdRef.current) {
+          const nowMs = Date.now();
+          const phaseChanged = prevForSchedule?.phase !== reconciled.phase;
+          if (activeUserIdRef.current && (phaseChanged || nowMs - lastSimPersistAtRef.current >= 8000)) {
+            lastSimPersistAtRef.current = nowMs;
             void offlineStore.saveSimulations(activeUserIdRef.current, next);
           }
           return next;

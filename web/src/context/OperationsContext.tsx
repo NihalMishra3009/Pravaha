@@ -174,10 +174,22 @@ export const OperationsProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
     });
 
+    let lastHighFreqPulseMs = 0;
     const unsubEvents = opsRealtime.onEvent((env) => {
-      setLastUpdateAt(env.timestamp || new Date().toISOString());
-      setIsStale(false);
-      setRecentLiveEvents((prev) => [env, ...prev].slice(0, 30));
+      const nowMs = Date.now();
+      const isHighFreqTick =
+        env.eventType === 'TRAIN_POSITION_UPDATED' ||
+        env.eventType === 'SIMULATION_CLOCK_UPDATED';
+
+      // Throttle global context state updates during high-frequency position ticks to avoid 5+ full-tree re-renders/sec
+      if (!isHighFreqTick || nowMs - lastHighFreqPulseMs >= 1500) {
+        lastHighFreqPulseMs = nowMs;
+        setLastUpdateAt(env.timestamp || new Date(nowMs).toISOString());
+        setIsStale(false);
+        if (!isHighFreqTick) {
+          setRecentLiveEvents((prev) => [env, ...prev].slice(0, 30));
+        }
+      }
 
       const shouldReplaceSim = (
         prevSim: {
@@ -260,8 +272,10 @@ export const OperationsProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         );
       }
 
-      // Invalidate relevant authoritative queries so UI stays synced without inventing local state
-      void queryClient.invalidateQueries({ queryKey: ['ops', 'overview'] });
+      // Invalidate relevant authoritative queries so UI stays synced without flooding HTTP on high-freq WS ticks
+      if (env.eventType !== 'TRAIN_POSITION_UPDATED' && env.eventType !== 'SIMULATION_CLOCK_UPDATED') {
+        void queryClient.invalidateQueries({ queryKey: ['ops', 'overview'] });
+      }
       if (env.eventType !== 'TRAIN_POSITION_UPDATED') {
         void queryClient.invalidateQueries({ queryKey: ['ops', 'trains'] });
       }

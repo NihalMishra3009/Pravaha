@@ -138,6 +138,8 @@ export const CorridorGeoMap: React.FC<CorridorGeoMapProps> = React.memo(({
   const is3dRef = useRef(is3d);
   is3dRef.current = is3d;
   const threeLayerRef = useRef<DigitalTwinThreeLayer | null>(null);
+  const lastStaticLayerSigRef = useRef('');
+  const lastFollowCameraRef = useRef<{ lat: number; lng: number; heading: number; mode: string; is3d: boolean; at: number } | null>(null);
 
   const sortedStations = useMemo(() => {
     const valid = [...stations]
@@ -673,6 +675,13 @@ export const CorridorGeoMap: React.FC<CorridorGeoMapProps> = React.memo(({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !styleLoaded) return;
+    const staticSig = `${hasGlyphStyle ? 1 : 0}|${sortedStations.map((s) => `${s.code}:${s.latitude.toFixed(5)},${s.longitude.toFixed(5)}`).join('|')}`;
+    if (staticSig === lastStaticLayerSigRef.current) {
+      threeLayerRef.current?.setStationsInfrastructure(sortedStations);
+      return;
+    }
+    lastStaticLayerSigRef.current = staticSig;
+
     const cSrc = map.getSource('mahsr-corridor') as maplibregl.GeoJSONSource | undefined;
     if (cSrc) cSrc.setData(corridorGeoJson);
     const sSrc = map.getSource('mahsr-stations') as maplibregl.GeoJSONSource | undefined;
@@ -728,6 +737,37 @@ export const CorridorGeoMap: React.FC<CorridorGeoMapProps> = React.memo(({
   // Smooth camera Follow / Chase / Side updates on selected train without altering simulation state
   useEffect(() => {
     if (!followSelected || !selectedMarker || !mapRef.current) return;
+    const now = Date.now();
+    const prev = lastFollowCameraRef.current;
+    if (
+      prev &&
+      prev.mode === cameraMode &&
+      prev.is3d === is3d &&
+      now - prev.at < 800 &&
+      Math.abs(prev.lat - selectedMarker.lat) < 0.0005 &&
+      Math.abs(prev.lng - selectedMarker.lng) < 0.0005
+    ) {
+      return;
+    }
+    if (
+      prev &&
+      prev.mode === cameraMode &&
+      prev.is3d === is3d &&
+      Math.abs(prev.lat - selectedMarker.lat) < 0.00015 &&
+      Math.abs(prev.lng - selectedMarker.lng) < 0.00015 &&
+      Math.abs(prev.heading - selectedMarker.headingDeg) < 2
+    ) {
+      return;
+    }
+    lastFollowCameraRef.current = {
+      lat: selectedMarker.lat,
+      lng: selectedMarker.lng,
+      heading: selectedMarker.headingDeg,
+      mode: cameraMode,
+      is3d,
+      at: now,
+    };
+
     const isChase = cameraMode === 'chase';
     const isSide = cameraMode === 'side';
     mapRef.current.easeTo({
@@ -741,7 +781,7 @@ export const CorridorGeoMap: React.FC<CorridorGeoMapProps> = React.memo(({
             ? selectedMarker.headingDeg + 78
             : selectedMarker.headingDeg - 28
         : 0,
-      duration: 420,
+      duration: 650,
     });
   }, [
     followSelected,

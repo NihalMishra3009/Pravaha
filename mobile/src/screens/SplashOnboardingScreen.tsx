@@ -418,12 +418,12 @@ export const SplashOnboardingScreen: React.FC = () => {
                 <Text style={styles.backPillText}>{t('common.back')}</Text>
               </Pressable>
             ) : (
-              <PravahaLogo symbolHeight={30} showWordmark style={{ padding: 0 }} />
+              <PravahaLogo symbolHeight={28} showWordmark style={{ padding: 0 }} />
             )}
 
             <View style={styles.corridorPill}>
               <View style={styles.corridorDot} />
-              <Text style={styles.corridorPillText} numberOfLines={1} allowFontScaling={false}>
+              <Text style={styles.corridorPillText} allowFontScaling={false}>
                 {formatLocaleNumber(508, language)} KM
               </Text>
             </View>
@@ -685,7 +685,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#D6CCF9',
     borderRadius: RADII.pill,
-    paddingHorizontal: SPACING.md,
+    paddingHorizontal: SPACING.sm + 2,
     paddingVertical: 5,
   },
   corridorDot: {

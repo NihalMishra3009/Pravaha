@@ -44,6 +44,7 @@ interface TrainVisualState {
   isSelected: boolean;
   isRunning: boolean;
   phase: string;
+  lastRenderSig?: string;
 }
 
 const ORIGIN_LNG = 72.85;
@@ -424,6 +425,7 @@ export class DigitalTwinThreeLayer implements maplibregl.CustomLayerInterface {
   private trainDisposables: Array<{ dispose: () => void }> = [];
   private trainsMap = new Map<number, TrainVisualState>();
   private lastStations: ThreeStationPoint[] = [];
+  private lastStationsSig = '';
   private projMatrix = new THREE.Matrix4();
   private terrainElevCache = new Map<string, number>();
 
@@ -477,6 +479,7 @@ export class DigitalTwinThreeLayer implements maplibregl.CustomLayerInterface {
   }
 
   onRemove(): void {
+    this.lastStationsSig = '';
     this.disposeGroup(this.infraGroup, this.infraDisposables);
     this.disposeGroup(this.trainsGroup, this.trainDisposables);
     this.trainsMap.clear();
@@ -501,12 +504,20 @@ export class DigitalTwinThreeLayer implements maplibregl.CustomLayerInterface {
 
   refreshTerrainElevations(): void {
     this.terrainElevCache.clear();
+    this.lastStationsSig = '';
     if (this.lastStations.length >= 2) {
       this.setStationsInfrastructure(this.lastStations);
     }
   }
 
   setStationsInfrastructure(stations: ThreeStationPoint[]): void {
+    const nextSig = stations
+      .map((s) => `${s.code}:${s.latitude.toFixed(5)},${s.longitude.toFixed(5)},${s.isUnderground ? 1 : 0}`)
+      .join('|');
+    if (nextSig === this.lastStationsSig && this.infraGroup.children.length > 0) {
+      return;
+    }
+    this.lastStationsSig = nextSig;
     this.lastStations = stations;
     this.disposeGroup(this.infraGroup, this.infraDisposables);
     if (stations.length < 2) return;
@@ -761,6 +772,11 @@ export class DigitalTwinThreeLayer implements maplibregl.CustomLayerInterface {
       const fallbackLat = st.fromLat + (st.targetLat - st.fromLat) * t;
       const fallbackLng = st.fromLng + (st.targetLng - st.fromLng) * t;
       const fallbackHdg = interpolateAngleDeg(st.fromHeading, st.targetHeading, t);
+      const renderSig = `${fallbackLat.toFixed(6)},${fallbackLng.toFixed(6)},${fallbackHdg.toFixed(1)},${trainScale.toFixed(2)},${zScale.toFixed(2)}`;
+      if (t >= 1 && st.lastRenderSig === renderSig) {
+        return;
+      }
+      st.lastRenderSig = renderSig;
       const groundElev = this.getCachedTerrainElevation(fallbackLng, fallbackLat);
       const railSurfaceZ = groundElev + 13.8;
 

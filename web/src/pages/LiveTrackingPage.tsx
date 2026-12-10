@@ -10,13 +10,13 @@ import { opsApi } from '../services/apiClient';
 
 export const LiveTrackingPage: React.FC = () => {
   const navigate = useNavigate();
-  const { stations, lastUpdateAt, isStale } = useOperations();
+  const { stations, lastUpdateAt, isStale, isWsConnected } = useOperations();
   const [selectedScheduleId, setSelectedScheduleId] = useState<number | null>(null);
 
   const { data, isLoading, error, dataUpdatedAt } = useQuery({
     queryKey: ['ops', 'trains'],
     queryFn: () => opsApi.getTrains(),
-    refetchInterval: 4000,
+    refetchInterval: isWsConnected ? 15000 : 4000,
   });
 
   const trains = data?.trains ?? [];

@@ -62,15 +62,15 @@ class MapErrorBoundary extends Component<
 }
 
 const DARK_DIGITAL_TWIN_3D_STYLE = buildDarkDigitalTwinMapStyle({
-  includeSatelliteSource: true,
+  includeSatelliteSource: false,
   satelliteVisible: false,
-  includeDemTerrain: true,
+  includeDemTerrain: false,
 }) as unknown as StyleSpecification;
 
 const DARK_SATELLITE_3D_STYLE = buildDarkDigitalTwinMapStyle({
   includeSatelliteSource: true,
   satelliteVisible: true,
-  includeDemTerrain: true,
+  includeDemTerrain: false,
 }) as unknown as StyleSpecification;
 
 const OFFLINE_INDIA_STYLE: StyleSpecification = {
@@ -166,20 +166,21 @@ const AnimatedBulletTrainLayer = memo<{
 
       const start = { ...currentRef.current };
       if (
-        Math.abs(start.lat - targetLat) < 1e-6 &&
-        Math.abs(start.lng - targetLng) < 1e-6 &&
-        Math.abs(start.heading - targetHeading) < 0.2
+        Math.abs(start.lat - targetLat) < 1.5e-5 &&
+        Math.abs(start.lng - targetLng) < 1.5e-5 &&
+        Math.abs(start.heading - targetHeading) < 0.5
       ) {
         return;
       }
 
       const startTime = Date.now();
-      const durationMs = 420;
+      const durationMs = 450;
 
       const tick = () => {
         const now = Date.now();
         const t = Math.min(1, (now - startTime) / durationMs);
-        if (t < 1 && now - lastCommitRef.current < 30) {
+        // Throttle React/Fabric GeoJSON bridge commits to ~9 fps for smooth glide without lag
+        if (t < 1 && now - lastCommitRef.current < 110) {
           rafRef.current = requestAnimationFrame(tick);
           return;
         }
@@ -190,6 +191,15 @@ const AnimatedBulletTrainLayer = memo<{
           lng: start.lng + (targetLng - start.lng) * eased,
           heading: interpolateAngleDeg(start.heading, targetHeading, eased),
         };
+        if (
+          t < 1 &&
+          Math.abs(next.lat - currentRef.current.lat) < 1e-5 &&
+          Math.abs(next.lng - currentRef.current.lng) < 1e-5 &&
+          Math.abs(next.heading - currentRef.current.heading) < 0.5
+        ) {
+          rafRef.current = requestAnimationFrame(tick);
+          return;
+        }
         currentRef.current = next;
         setPos(next);
         if (t < 1) {
@@ -617,9 +627,9 @@ export const LiveJourneyGeoMap: React.FC<LiveJourneyGeoMapProps> = memo(({
     ]
   );
 
-  const quantizedTrainLat = Math.round(resolved.currentLatitude * 200) / 200;
-  const quantizedTrainLng = Math.round(resolved.currentLongitude * 200) / 200;
-  const quantizedHeading = Math.round(resolved.headingDeg / 10) * 10;
+  const quantizedTrainLat = Math.round(resolved.currentLatitude * 50) / 50;
+  const quantizedTrainLng = Math.round(resolved.currentLongitude * 50) / 50;
+  const quantizedHeading = Math.round(resolved.headingDeg / 15) * 15;
   const infra3dGeoJson = useMemo(
     () =>
       buildCorridor3dInfrastructureGeoJson(VERIFIED_CORRIDOR_STATIONS, {
@@ -682,11 +692,24 @@ export const LiveJourneyGeoMap: React.FC<LiveJourneyGeoMapProps> = memo(({
   );
 
   const lastCameraFollowAtRef = useRef<number>(0);
+  const lastCameraFollowTargetRef = useRef<{ lat: number; lng: number; heading: number } | null>(
+    null
+  );
   const handleCameraFollowTick = useCallback(
     (lat: number, lng: number, heading: number) => {
       const now = Date.now();
-      if (now - lastCameraFollowAtRef.current < 320) return;
+      if (now - lastCameraFollowAtRef.current < 900) return;
+      const prev = lastCameraFollowTargetRef.current;
+      if (
+        prev &&
+        Math.abs(prev.lat - lat) < 0.0003 &&
+        Math.abs(prev.lng - lng) < 0.0003 &&
+        Math.abs(prev.heading - heading) < 3
+      ) {
+        return;
+      }
       lastCameraFollowAtRef.current = now;
+      lastCameraFollowTargetRef.current = { lat, lng, heading };
       const isChase = cameraMode === 'chase';
       const isSide = cameraMode === 'side';
       cameraRef.current?.easeTo({
@@ -694,7 +717,7 @@ export const LiveJourneyGeoMap: React.FC<LiveJourneyGeoMapProps> = memo(({
         zoom: isChase ? 14.5 : isSide ? 14.3 : 13.7,
         pitch: is3dMode ? (isChase ? 66 : isSide ? 68 : 58) : 0,
         bearing: is3dMode ? (isChase ? heading : isSide ? heading + 78 : heading - 26) : 0,
-        duration: 420,
+        duration: 700,
         easing: 'ease',
       });
     },
